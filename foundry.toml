@@ -26,6 +26,7 @@ fs_permissions = [
     { access = "read", path = "./out" },
     { access = "read", path = "./lib" },
     { access = "read", path = "./script/motions" },
+    { access = "read", path = "./test/fixtures/nav" },
 ]
 
 [profile.default.invariant]

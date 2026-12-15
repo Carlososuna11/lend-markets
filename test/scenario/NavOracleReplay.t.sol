@@ -17,19 +17,18 @@ import {
 import {MockERC20} from "../setup/Mocks.sol";
 import {INavSourceMock, MockCentrifugeVault, MockOndoPriceGetter} from "../setup/NavSourceMocks.sol";
 
-/// @notice A year of NAV series shaped like the token classes the oracle prices, each replayed through the adapter of
+/// @notice Synthetic class examples with illustrative parameters. Each series runs for a year through the adapter of
 ///         its source with the bounds and rates sized for its class:
 ///         - an accruing token like USDY steps every day, through `UsdyNavOracle`;
 ///         - a treasury fund like JTRSY strikes its NAV on business days and catches up the accrual after weekends and
 ///           a holiday, through `CentrifugeNavOracle`;
 ///         - a credit fund like JAAA does the same with a daily move either way and one sharp fall, through
 ///           `CentrifugeNavOracle`.
-///         With a keeper that updates every day, no day reverts, the price is the current price on every day, the
-///         anchor follows the source at the rates and stays above its floor, and no pending anchor is ever recorded.
-///         Without a keeper the accruing token leaves its bound within days, and a creeping source gains its bound once
-///         and then only the rise rate. A fourth series, the credit fund with a drawdown shaped like the JAAA
-///         strategy's worst since 2020, is followed with the credit class's floor, 4% under the base price, and
-///         with a 1% one stops on the floor and then, after the acceptances there, on the ceiling.
+///         On the three ordinary paths the keeper follows the source without recording a pending anchor.
+///         Without a keeper the accruing token leaves its bound within days. A creeping source gains its bound
+///         once and then only the rise rate. A fourth series models a hypothetical credit sell-off. A 4% floor
+///         lets the keeper follow it unaided. A 1% floor requires one acceptance during the fall. The keeper
+///         handles the subsequent recovery.
 /// @dev The loan token has 6 decimals, like USDC: the price scale is 1e6 for the 18-decimal USDY and 1e18 for the
 ///      6-decimal fund share.
 contract NavOracleReplayTest is Test {
@@ -38,6 +37,8 @@ contract NavOracleReplayTest is Test {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant YEAR = 365 days;
     uint256 internal constant DAYS = 365;
+    uint256 internal constant POLL = 5 minutes;
+    uint256 internal constant DRIFT_AGE = 1 hours;
     /// @dev 2025-09-22 12:00 UTC, a Monday, so day `d` falls on a weekend when `d % 7` is 5 or 6.
     uint256 internal constant START = 1_758_542_400;
 
@@ -109,8 +110,8 @@ contract NavOracleReplayTest is Test {
     }
 
     /// @dev The credit fund's noise outruns the rates on some days, so the anchor trails the source, but never far
-    ///      enough for the price to leave the bounds. A trailing anchor keeps moving toward the source on the days it
-    ///      pauses, so it is never older than the longest pause.
+    ///      enough for the price to leave the bounds. Between strikes the keeper moves the anchor toward the last NAV
+    ///      once per hour until it catches up.
     function test_replay_creditFund() public {
         uint256[] memory series = _businessDaySeries(CREDIT_DAILY, CREDIT_NOISE, CREDIT_DIP_DAY, CREDIT_DIP);
         (TrailingAnchorOracleBase oracle, INavSourceMock source) = _deployCentrifuge(
@@ -143,18 +144,15 @@ contract NavOracleReplayTest is Test {
         assertEq(pinnedDays, 0, "the anchor never on the floor or the ceiling");
     }
 
-    /// @dev The same stress with the other classes' 1% floor: the anchor stops on the floor, and the market waits for
-    ///      governance, which accepts the price on each day the market stands still; the series is followed from each
-    ///      accepted price. Each acceptance restarts the base price at the accepted price, and only drifts raise
-    ///      it, so the recovery outruns the ceiling over the last one and the market waits on the ceiling too. Without
-    ///      the acceptances the market would wait until the price came back within the floor's bounds.
-    function test_replay_creditStress_waitsOnTheFloorThenTheCeilingAtOnePercent() public {
+    /// @dev One acceptance at the 1% floor resets the base. Hourly drift then raises it during the recovery,
+    ///      keeping the ceiling high enough to avoid another acceptance.
+    function test_replay_creditStress_recoversAfterOneFloorAcceptanceAtOnePercent() public {
         uint256[] memory series = _stressSeries();
         (TrailingAnchorOracleBase oracle, INavSourceMock source) =
             _deployCentrifuge(CREDIT_LLTV, series[0], CREDIT_BOUND, CREDIT_RISE, FALL, BELOW_BASE, CREDIT_ABOVE_BASE);
         (uint256 floorStops, uint256 ceilingStops,) = _replayStress(oracle, source, series);
-        assertGt(floorStops, 0, "the fall waits on the floor");
-        assertGt(ceilingStops, 0, "the recovery waits on the ceiling");
+        assertEq(floorStops, 1, "one acceptance at the floor");
+        assertEq(ceilingStops, 0, "no acceptance at the ceiling during recovery");
     }
 
     /// @dev Nobody updates: the anchor stays at the first day, and the accruing token's daily growth leaves the 0.05%
@@ -214,7 +212,7 @@ contract NavOracleReplayTest is Test {
     // REPLAY
     // ---
 
-    /// @dev Replays `series` day by day with a keeper that updates every day, and checks each day against the model.
+    /// @dev Each daily NAV arrives before the coincident poll. Even before that poll the quote must be valid.
     ///      Returns the oldest anchor seen and the largest gap the rates left between the source and the anchor after
     ///      the day's update, as a WAD fraction of the anchor.
     function _replayWithKeeper(
@@ -224,62 +222,103 @@ contract NavOracleReplayTest is Test {
         uint256 priceScale
     ) internal returns (uint256 oldest, uint256 lag) {
         for (uint256 day = 1; day <= DAYS; ++day) {
-            vm.warp(START + day * 1 days);
-            source.setCurrentPrice(series[day]);
+            uint256 t = START + day * 1 days;
+            uint256 nav = series[day];
+            vm.warp(t);
+            source.setCurrentPrice(nav);
             TrailingAnchorOracleState memory s = TrailingAnchorOracleModel.read(oracle);
-            assertTrue(s.withinBounds(series[day]), "inside the bounds from the last anchor");
-            assertEq(oracle.price(), series[day] * priceScale, "the price is the current price");
-            oldest = Math.max(oldest, block.timestamp - s.anchorAt);
-            TrailingAnchorOracleUpdate memory u = s.update(series[day], false, block.timestamp);
-            assertEq(uint8(oracle.updateAnchor()), uint8(u.outcome), "the outcome the model predicts");
-            assertEq(abi.encode(TrailingAnchorOracleModel.read(oracle)), abi.encode(u.next), "the model's state");
-            assertEq(oracle.pendingAnchorAt(), 0, "no pending anchor");
-            TrailingAnchorOracleState memory after_ = TrailingAnchorOracleModel.read(oracle);
-            assertGt(after_.anchorPrice, after_.floor(), "above the floor");
-            assertLe(after_.anchorPrice, after_.basePrice, "never over the base price");
-            uint256 anchorPrice = oracle.anchorPrice();
-            uint256 gap = series[day] > anchorPrice ? series[day] - anchorPrice : anchorPrice - series[day];
-            lag = Math.max(lag, Math.mulDiv(gap, WAD, anchorPrice));
+            if (s.anchorPrice != series[day - 1]) {
+                assertEq(t - s.anchorAt, 1 hours, "hourly drift while the previous NAV is out of reach");
+            }
+            assertTrue(s.withinBounds(nav), "inside the bounds from the last anchor");
+            assertEq(oracle.price(), nav * priceScale, "the price is the current price");
+            oldest = Math.max(oldest, t - s.anchorAt);
+            s = _poll(oracle, s, nav);
+            assertEq(s.pendingAnchorAt, 0, "no pending anchor");
+            assertGt(s.anchorPrice, s.floor(), "above the floor");
+            assertLe(s.anchorPrice, s.basePrice, "never over the base price");
+            uint256 gap = nav > s.anchorPrice ? nav - s.anchorPrice : s.anchorPrice - nav;
+            lag = Math.max(lag, Math.mulDiv(gap, WAD, s.anchorPrice));
+            if (day < DAYS) _driftUntil(oracle, s, nav, priceScale, t + 1 days);
         }
     }
 
-    /// @dev Replays `series` with a keeper that updates every day, and again one delay later when the day's update left
-    ///      a pending anchor, as a keeper watching `PendingAnchorSet` would; each update is checked against the model.
-    ///      A day the oracle still reverts after that must find the anchor on the floor or the ceiling, and governance
-    ///      then accepts the current price. Returns the days that needed it with the anchor on the floor and on the
-    ///      ceiling, and the days the anchor sat on either after the keeper's updates.
+    /// @dev Count a stop only if the NAV is still outside the bounds after the first eligible re-anchor.
+    ///      Model a price acceptance only then. Count days pinned to either line even if pricing still works.
     function _replayStress(TrailingAnchorOracleBase oracle, INavSourceMock source, uint256[] memory series)
         internal
         returns (uint256 floorStops, uint256 ceilingStops, uint256 pinnedDays)
     {
         oracle.grantRole(oracle.PRICE_ACCEPTOR_ROLE(), address(this));
         for (uint256 day = 1; day <= DAYS; ++day) {
+            uint256 nav = series[day];
             vm.warp(START + day * 1 days);
-            source.setCurrentPrice(series[day]);
-            _keeperUpdate(oracle, source);
-            if (oracle.pendingAnchorAt() != 0) {
-                vm.warp(block.timestamp + oracle.reanchorDelay());
-                _keeperUpdate(oracle, source);
+            source.setCurrentPrice(nav);
+            TrailingAnchorOracleState memory s = _poll(oracle, TrailingAnchorOracleModel.read(oracle), nav);
+            if (s.pendingAnchorAt != 0) {
+                vm.expectRevert(s.priceRevert(nav, false, vm.getBlockTimestamp()));
+                oracle.price();
+                vm.warp(Math.ceilDiv(s.opensAt(), POLL) * POLL);
+                assertEq(vm.getBlockTimestamp(), START + day * 1 days + 6 hours, "first eligible keeper poll");
+                s = _poll(oracle, s, nav);
             }
-            TrailingAnchorOracleState memory s = TrailingAnchorOracleModel.read(oracle);
             bool onFloor = s.anchorPrice == s.floor();
             bool onCeiling = s.anchorPrice == s.ceiling();
             if (onFloor || onCeiling) ++pinnedDays;
-            if (s.withinBounds(series[day])) continue;
-            assertTrue(onFloor || onCeiling, "unpriced only with the anchor on the floor or the ceiling");
-            if (onFloor) ++floorStops;
-            else ++ceilingStops;
-            oracle.acceptPrice(series[day], series[day]);
-            assertEq(oracle.price(), series[day] * 1e18, "priced once accepted");
+            if (!s.withinBounds(nav)) {
+                assertTrue(onFloor || onCeiling, "unpriced only with the anchor on the floor or the ceiling");
+                vm.expectRevert(s.priceRevert(nav, false, vm.getBlockTimestamp()));
+                oracle.price();
+                if (onFloor) ++floorStops;
+                else ++ceilingStops;
+                oracle.acceptPrice(nav, nav);
+                s = s.accepted(nav, vm.getBlockTimestamp());
+                assertEq(abi.encode(TrailingAnchorOracleModel.read(oracle)), abi.encode(s), "accepted state");
+            }
+            assertEq(oracle.price(), nav * 1e18, "priced after the keeper or acceptance");
+            if (day < DAYS) _driftUntil(oracle, s, nav, 1e18, START + (day + 1) * 1 days);
         }
     }
 
-    /// @dev One `updateAnchor()`, checked against the model.
-    function _keeperUpdate(TrailingAnchorOracleBase oracle, INavSourceMock source) internal {
-        TrailingAnchorOracleState memory s = TrailingAnchorOracleModel.read(oracle);
-        TrailingAnchorOracleUpdate memory u = s.update(source.currentPrice(), false, block.timestamp);
-        assertEq(uint8(oracle.updateAnchor()), uint8(u.outcome), "the outcome the model predicts");
-        assertEq(abi.encode(TrailingAnchorOracleModel.read(oracle)), abi.encode(u.next), "the model's state");
+    /// @dev The keeper sends pending actions immediately. Only ordinary drift needs an hour of anchor age.
+    function _poll(TrailingAnchorOracleBase oracle, TrailingAnchorOracleState memory s, uint256 nav)
+        internal
+        returns (TrailingAnchorOracleState memory)
+    {
+        uint256 t = vm.getBlockTimestamp();
+        TrailingAnchorOracleUpdate memory u = s.update(nav, false, t);
+        bool send = u.outcome == TrailingAnchorOracleBase.UpdateOutcome.PendingAnchorRecorded
+            || u.outcome == TrailingAnchorOracleBase.UpdateOutcome.PendingAnchorApplied;
+        if (u.outcome == TrailingAnchorOracleBase.UpdateOutcome.WithinBounds) {
+            send = s.pendingAnchorAt != 0 || (u.anchorSet && t >= s.anchorAt + DRIFT_AGE);
+        }
+        if (send) {
+            assertEq(uint8(oracle.updateAnchor()), uint8(u.outcome), "the outcome the model predicts");
+            s = u.next;
+        }
+        assertEq(abi.encode(TrailingAnchorOracleModel.read(oracle)), abi.encode(s), "the model's state");
+        return s;
+    }
+
+    /// @dev With pending moves resolved and a constant NAV, skip idle polls up to the next possible drift.
+    ///      A poll on the next publication belongs to the new NAV.
+    function _driftUntil(
+        TrailingAnchorOracleBase oracle,
+        TrailingAnchorOracleState memory s,
+        uint256 nav,
+        uint256 priceScale,
+        uint256 until
+    ) internal {
+        assertEq(s.pendingAnchorAt, 0, "pending move resolved before drift");
+        uint256 t = vm.getBlockTimestamp();
+        while (s.anchorPrice != nav) {
+            if (nav < s.anchorPrice && s.anchorPrice == s.floor()) break;
+            t = Math.ceilDiv(Math.max(t + 1, s.anchorAt + DRIFT_AGE), POLL) * POLL;
+            if (t >= until) break;
+            vm.warp(t);
+            s = _poll(oracle, s, nav);
+            assertEq(oracle.price(), nav * priceScale, "priced between publications");
+        }
     }
 
     // ---
