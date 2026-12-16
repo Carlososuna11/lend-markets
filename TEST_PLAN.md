@@ -1790,7 +1790,7 @@ On-chain state against manually reviewed YAML: one `state-mate/<network>/<packag
 ## Deployed state
 The network's expected current state on a fork of it, after the motions in `script/motions/<network>/pending/` that `setUp` enacts in process, one test per contract: each view of the contract's artifact is checked or skipped, updated with each change of that state.
 
-- [x] mainnet: the protocol, the implementations behind the markets' proxies, Exit Books, bundler, Easy Track with its Lido Lend factories and preseeder, `weth-wsteth`, `usdc-dejtrsy` deployed and `usdc-dejaaa` deployed in the test, both activated in the test until the record of `usdc-dejaaa`, on their shared guardian registry, and the committee Safes — [`test/state/MainnetState.t.sol`](test/state/MainnetState.t.sol)
+- [x] mainnet: the protocol, the implementations behind the markets' proxies, Exit Books, bundler, Easy Track with its Lido Lend factories and preseeder, `weth-wsteth`, `usdc-dejaaa` and `usdc-dejtrsy`, deployed, activated by the pending motion, on their shared guardian registry, and the committee Safes — [`test/state/MainnetState.t.sol`](test/state/MainnetState.t.sol)
 - [x] Hoodi: the protocol without its factories and bundler, Exit Books and its markets; `weth-wsteth` activated, `usdt-usdy` and `usdc-usdy` inert, `usdc-dejaaa` and `usdc-dejtrsy` activated by motions 476 and 477, on their own guardian registry — [`test/state/HoodiState.t.sol`](test/state/HoodiState.t.sol)
 
 ## Unreachable branches

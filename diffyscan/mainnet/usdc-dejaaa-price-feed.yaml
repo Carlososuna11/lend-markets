@@ -1,8 +1,8 @@
 # Addresses checked on-chain (EIP-1967 slots) and sources diffed against Etherscan compiler inputs.
 # Reused implementations refer to the completed protocol verification record at their own audited revision.
 contracts:
-  '0x9c9468e6b9a6d2b2e30f2080B2FD2a03ee0224De': OssifiableProxy
-  '0x5870d6C9735117c58fAc24C1f825780E95D6cBc1': CentrifugeNavOracle
+  '0xdB1D4eFB37462BA50610708c13F0d0c8b27BE228': OssifiableProxy
+  '0x6eD805776E1efeb1FaEa628802E87a20610c0bf1': CentrifugeNavOracle
 explorer_hostname: api.etherscan.io
 explorer_chain_id: 1
 explorer_token_env_var: ETHERSCAN_EXPLORER_TOKEN
@@ -24,6 +24,10 @@ dependencies:
     url: https://github.com/OpenZeppelin/openzeppelin-contracts-upgradeable
     commit: 7bf4727aacdbfaa0f36cbd664654d0c9e1dc52bf
     relative_root: ''
+bytecode_comparison:
+  # Read from the creation transactions: the explorer verified these as a similar match and holds no constructor arguments.
+  constructor_calldata:
+    '0x6eD805776E1efeb1FaEa628802E87a20610c0bf1': '0x0000000000000000000000004865bc9701fbd1207a7b50e2af442c7daf154c9c0000000000000000000000000000000000000000000000000000000000093a80000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48000000000000000000000000aaa0008c8cf3a7dca931adaf04336a5d808c82cc'
 fail_on_bytecode_comparison_error: true
 metadata:
   scope: New market components only; reused implementations reference the completed protocol verification record.

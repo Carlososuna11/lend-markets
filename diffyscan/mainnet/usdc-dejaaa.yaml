@@ -2,8 +2,8 @@
 # Reused implementations refer to the completed protocol verification record at their own audited revision.
 contracts:
   '0x2B3288bf649437302E1235890FF7c731991C65c1': OssifiableProxy
-  '0x3C9A997bF18A53C2b56F1481886cc9FBCE2AC041': OssifiableProxy
-  '0xce96Ebdb6e9E3Fd431Db7b31d6bBFa610E25F779': OssifiableProxy
+  '0x6577Afc377b17605CD4574CFe92078F5b498ae97': OssifiableProxy
+  '0x2c0D8c1F458a70B082B80d9492E0b0Dec8C0EEC5': OssifiableProxy
 explorer_hostname: api.etherscan.io
 explorer_chain_id: 1
 explorer_token_env_var: ETHERSCAN_EXPLORER_TOKEN
