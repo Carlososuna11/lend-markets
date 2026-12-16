@@ -24,7 +24,11 @@ import {CollateralActivationConfig} from "../../src/types/CollateralActivationTy
 import {SettlementConfig} from "../../src/types/SettlementTypes.sol";
 
 import {IAdaptiveCurveIrmViews, ICircuitBreakerViews, IIrmRouterViews, LendStateSpec} from "./LendStateSpec.sol";
-import {Range, exactly, list, moves} from "./StateSpec.sol";
+import {IOssifiableProxyViews, Range, exactly, list, moves} from "./StateSpec.sol";
+import {DeployMarketBase} from "../../script/deploy/DeployMarketBase.s.sol";
+import {DeployUsdcDejaaaMainnet} from "../../script/deploy/mainnet/markets/DeployUsdcDejaaaMainnet.s.sol";
+import {DeployUsdcDejtrsyMainnet} from "../../script/deploy/mainnet/markets/DeployUsdcDejtrsyMainnet.s.sol";
+import {MarketDeploymentResult} from "../../script/lib/MarketDeployer.sol";
 
 // The views of the contracts this spec reads that build with another compiler (Bundler3, the general adapter) or
 // elsewhere (Easy Track, its factories and preseeder, Safe). For the latter the interface is their artifact: it lists
@@ -208,10 +212,10 @@ interface ISafe141Views {
 
 /// @notice Mainnet's expected current state, after DAO vote 207 registered six Easy Track factories and motion 1225
 ///         activated WETH/wstETH: the protocol, its Exit Books, the bundler, Easy Track's Lido Lend factories, the
-///         markets and the committee Safes. USDC/deJAAA and USDC/deJTRSY are deployed and activated by the pending
-///         motion, and the same script's third motion sets the WETH/wstETH activation delays to 1 and 4 hours.
-///         `setUp` first enacts the motions in `script/motions/mainnet/pending/`, so the suite checks the state after
-///         them. Updated with each change of that state.
+///         markets and the committee Safes. USDC/deJAAA has no record yet, so `setUp` deploys it from its script and
+///         activates it and the deployed USDC/deJTRSY by their motions. `setUp` first enacts the motions in
+///         `script/motions/mainnet/pending/`, so the suite checks the state after them. Updated with each change of
+///         that state.
 ///         `forge build && forge test --match-path test/state/MainnetState.t.sol --fork-url <mainnet rpc> -vv`.
 contract MainnetState is LendStateSpec {
     /// @dev Initializable's slot in the implementations behind the markets' proxies, and its value with the
@@ -421,24 +425,12 @@ contract MainnetState is LendStateSpec {
         wethWstethMarket.vault = named(0xd8765FA896be3D30A49B9a7d95453E34E2c7A056, "wethWsteth.vault");
         wethWstethMarket.irmConfig = named(0x6076f89f5Cd68c526C73eA1F730d9ce8f05301a6, "wethWsteth.irmConfig");
 
-        usdcDejaaaMarket = Market({
-            id: Id.wrap(0x32a3874bc760e3f051bea6dd21d4ddd0cdc32e9fbfea3ed6cd0a735fac279b84),
-            oracle: named(0x9c9468e6b9a6d2b2e30f2080B2FD2a03ee0224De, "usdcDejaaa.oracle"),
-            oracleImpl: named(0x5870d6C9735117c58fAc24C1f825780E95D6cBc1, "usdcDejaaa.oracle.impl"),
-            guardianSignals: named(0x2B3288bf649437302E1235890FF7c731991C65c1, "centrifuge.guardianSignals"),
-            controller: named(0x3C9A997bF18A53C2b56F1481886cc9FBCE2AC041, "usdcDejaaa.controller"),
-            vault: named(0xce96Ebdb6e9E3Fd431Db7b31d6bBFa610E25F779, "usdcDejaaa.vault"),
-            irmConfig: named(0x3E08c820a1D4BF8d12FCA115b53e3f778e3e9524, "usdcDejaaa.irmConfig")
-        });
-        usdcDejtrsyMarket = Market({
-            id: Id.wrap(0xb9efc9f19622b709ff07aa3266b6e0f3e031733b68a46644d5e9e6535b0982e2),
-            oracle: named(0xED8C2eCb35353A7Ada106AFE827b42eE2e67aE08, "usdcDejtrsy.oracle"),
-            oracleImpl: named(0x1D9faFc4CeE4758fc61a7E8AC1FCe12D96Ed1325, "usdcDejtrsy.oracle.impl"),
-            guardianSignals: usdcDejaaaMarket.guardianSignals,
-            controller: named(0x706Ecbe79e2d49db621a67A094333d92482f8985, "usdcDejtrsy.controller"),
-            vault: named(0x2AC85B92953925d69161424AFC7AE1662180C1EB, "usdcDejtrsy.vault"),
-            irmConfig: named(0xd3d682529Dd9bdA2D9870Bd859fD46f222d0747B, "usdcDejtrsy.irmConfig")
-        });
+        // Until USDC/deJAAA's record: USDC/deJAAA deployed in the test, USDC/deJTRSY from its record, both activated
+        // in the test.
+        usdcDejaaaMarket = _testMarket(new DeployUsdcDejaaaMainnet(), "usdcDejaaa");
+        usdcDejtrsyMarket = _testMarket(new DeployUsdcDejtrsyMainnet(), "usdcDejtrsy");
+        _activateMarkets();
+        named(usdcDejaaaMarket.guardianSignals, "centrifuge.guardianSignals");
     }
 
     // ---
@@ -1330,7 +1322,7 @@ contract MainnetState is LendStateSpec {
                 maxPriceBelowAnchor: 0.0025e18,
                 maxAnchorContinuousRiseRate: 0.07e18,
                 maxAnchorContinuousFallRate: 0.01e18,
-                maxAnchorBelowBase: 0.0335e18,
+                maxAnchorBelowBase: 0.03e18,
                 maxAnchorAboveBase: 0.006e18,
                 reanchorDelay: 12 hours,
                 reanchorWindow: 1 days
@@ -1339,7 +1331,7 @@ contract MainnetState is LendStateSpec {
         });
     }
 
-    /// @dev The registry USDC/deJAAA's deploy creates, which USDC/deJTRSY's deploy takes.
+    /// @dev The registry USDC/deJAAA and USDC/deJTRSY share.
     function test_centrifuge_guardianSignals()
         public
         checks("centrifuge.guardianSignals", "GuardianSignals", usdcDejaaaMarket.guardianSignals)
@@ -1716,6 +1708,24 @@ contract MainnetState is LendStateSpec {
         expect(irm.MAX_RATE_AT_TARGET, curve.maxRateAtTarget);
         expect(irm.MAX_BORROW_RATE, curve.maxBorrowRate);
         expect(irm.getCurveParams, curve);
+    }
+
+    /// @notice The market of `script`: its record, else deployed in the test. Its contracts are named under `label`,
+    ///         and `_activateMarkets` activates it.
+    function _testMarket(DeployMarketBase script, string memory label) internal returns (Market memory) {
+        MarketDeploymentResult memory d = _getOrDeployMarket(script);
+        address oracle = d.params.oracle;
+        return Market({
+            id: d.id,
+            oracle: named(oracle, string.concat(label, ".oracle")),
+            oracleImpl: named(
+                IOssifiableProxyViews(oracle).proxy__getImplementation(), string.concat(label, ".oracle.impl")
+            ),
+            guardianSignals: d.guardianSignals,
+            controller: named(d.controller, string.concat(label, ".controller")),
+            vault: named(d.vault, string.concat(label, ".vault")),
+            irmConfig: named(d.irmConfig, string.concat(label, ".irmConfig"))
+        });
     }
 
     function _nameAll(address[] storage accounts, string memory group) internal {

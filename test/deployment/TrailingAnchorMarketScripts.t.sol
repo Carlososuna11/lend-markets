@@ -287,7 +287,7 @@ contract TrailingAnchorMarketScriptsTest is ForkStack {
             maxPriceBelowAnchor: 0.0025e18,
             maxAnchorContinuousRiseRate: 0.07e18,
             maxAnchorContinuousFallRate: 0.01e18,
-            maxAnchorBelowBase: 0.0335e18,
+            maxAnchorBelowBase: 0.03e18,
             maxAnchorAboveBase: 0.006e18,
             reanchorDelay: 12 hours,
             reanchorWindow: 1 days

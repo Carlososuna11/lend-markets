@@ -19,12 +19,13 @@ contract MarketGuardianRegistryTest is ForkStack {
     address internal constant WETH_WSTETH_DEPLOYER = 0x44810Fd195015649d7F884a63926a55F0a538511;
     address internal constant WETH_WSTETH_REGISTRY = 0xc8a8CBBF4c55980F85332fD8470DF0fC52d690aC;
 
-    DeployMarketBase internal dejaaa;
+    /// @dev A market script with no registry address.
+    DeployMarketBase internal dejtrsy;
 
     function setUp() public {
         _forkNetwork("mainnet");
         protocol = network.core.getOrDeploy();
-        dejaaa = new DeployUsdcDejaaaMainnet();
+        dejtrsy = new DeployUsdcDejtrsyMainnet();
     }
 
     /// @dev The address computed from the WETH/wstETH broadcast's sender, group and committee is its recorded
@@ -38,9 +39,9 @@ contract MarketGuardianRegistryTest is ForkStack {
     /// @dev A second market of the group and committee from the same deployer takes the first market's registry,
     ///      where a new deploy would collide with it.
     function test_secondMarketOfTheGroup_reusesTheDeployersRegistry() external {
-        MarketDeploymentResult memory first = dejaaa.deploy(protocol, dejaaa.getDeployConfig());
-        assertEq(first.guardianSignals, _registryOf(dejaaa.getDeployConfig(), address(dejaaa)), "first: new registry");
-        MarketDeploymentResult memory second = dejaaa.deploy(protocol, _secondMarket());
+        MarketDeploymentResult memory first = dejtrsy.deploy(protocol, dejtrsy.getDeployConfig());
+        assertEq(first.guardianSignals, _registryOf(dejtrsy.getDeployConfig(), address(dejtrsy)), "first: new registry");
+        MarketDeploymentResult memory second = dejtrsy.deploy(protocol, _secondMarket());
         assertEq(second.guardianSignals, first.guardianSignals, "second: the first's registry");
         assertNotEq(second.controller, first.controller, "own controller");
     }
@@ -51,40 +52,40 @@ contract MarketGuardianRegistryTest is ForkStack {
         address deployer = makeAddr("deployer");
         assertEq(
             _registryOf(new DeployUsdcDejtrsyMainnet().getDeployConfig(), deployer),
-            _registryOf(dejaaa.getDeployConfig(), deployer)
+            _registryOf(new DeployUsdcDejaaaMainnet().getDeployConfig(), deployer)
         );
     }
 
     /// @dev Another guardian list or quorum is another registry: the committee is part of its address.
     function test_secondMarket_otherCommittee_deploysItsOwnRegistry() external {
-        MarketDeploymentResult memory first = dejaaa.deploy(protocol, dejaaa.getDeployConfig());
+        MarketDeploymentResult memory first = dejtrsy.deploy(protocol, dejtrsy.getDeployConfig());
 
         MarketDeployConfig memory parameters = _secondMarket();
         address[] memory guardians = new address[](2);
         guardians[0] = parameters.committee.guardians[0];
         guardians[1] = makeAddr("guardian");
         parameters.committee.guardians = guardians;
-        MarketDeploymentResult memory second = dejaaa.deploy(protocol, parameters);
+        MarketDeploymentResult memory second = dejtrsy.deploy(protocol, parameters);
         assertNotEq(second.guardianSignals, first.guardianSignals, "other guardians");
-        assertEq(second.guardianSignals, _registryOf(parameters, address(dejaaa)), "other guardians: its address");
+        assertEq(second.guardianSignals, _registryOf(parameters, address(dejtrsy)), "other guardians: its address");
 
         parameters.committee.quorum = 2;
-        parameters.wrapper.symbol = "lendUSDCdeJAAA3";
-        MarketDeploymentResult memory third = dejaaa.deploy(protocol, parameters);
+        parameters.wrapper.symbol = "lendUSDCdeJTRSY3";
+        MarketDeploymentResult memory third = dejtrsy.deploy(protocol, parameters);
         assertNotEq(third.guardianSignals, second.guardianSignals, "other quorum");
-        assertEq(third.guardianSignals, _registryOf(parameters, address(dejaaa)), "other quorum: its address");
+        assertEq(third.guardianSignals, _registryOf(parameters, address(dejtrsy)), "other quorum: its address");
     }
 
     /// @dev The same guardians and quorum with another suspect window reach the deployer's registry, which the
     ///      factory refuses for its suspect window.
     function testRevert_secondMarket_otherSuspectWindow() external {
-        dejaaa.deploy(protocol, dejaaa.getDeployConfig());
+        dejtrsy.deploy(protocol, dejtrsy.getDeployConfig());
         MarketDeployConfig memory parameters = _secondMarket();
         parameters.committee.suspectWindow = 2 days;
         vm.expectRevert(
             abi.encodeWithSelector(LidoLendMarketFactory.GuardianSuspectWindowMismatch.selector, 2 days, 1 days)
         );
-        dejaaa.deploy(protocol, parameters);
+        dejtrsy.deploy(protocol, parameters);
     }
 
     // ---
@@ -98,10 +99,10 @@ contract MarketGuardianRegistryTest is ForkStack {
         );
     }
 
-    /// @dev A USDC/deJAAA market at another LLTV with the script's group and committee.
+    /// @dev A USDC/deJTRSY market at another LLTV with the script's group and committee.
     function _secondMarket() internal view returns (MarketDeployConfig memory p) {
-        p = dejaaa.getDeployConfig();
+        p = dejtrsy.getDeployConfig();
         p.market.lltv = 0.915e18;
-        p.wrapper.symbol = "lendUSDCdeJAAA2";
+        p.wrapper.symbol = "lendUSDCdeJTRSY2";
     }
 }

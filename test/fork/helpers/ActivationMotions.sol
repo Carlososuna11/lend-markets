@@ -36,10 +36,10 @@ interface ILidoLendPreseeder {
 ///         a test creates, the motions of the markets a test deploys, and the network's pending motion scripts enacted
 ///         in process.
 abstract contract ActivationMotions is Test {
-    /// @dev The address that every script of {_deployMarket} runs from.
+    /// @dev The address that every script of {_getOrDeployMarket} runs from.
     address private constant MARKET_SENDER = address(uint160(uint256(keccak256("ActivationMotions.marketSender"))));
 
-    /// @dev The activations of the markets that {_deployMarket} deployed and the core lacks.
+    /// @dev The activations of the markets that {_getOrDeployMarket} returned and the core lacks.
     ActivationParams[] private _toActivate;
 
     /// @notice Deals the Preseeder, per loan token, what its balance lacks for the preseeds of `activations`, the
@@ -89,7 +89,7 @@ abstract contract ActivationMotions is Test {
     ///         Every script runs from one address, as one deployer sends a launch's markets, so a later market of an
     ///         earlier one's guardian group and committee takes its registry. A market the core lacks waits for
     ///         {_activateMarkets}.
-    function _deployMarket(DeployMarketBase script) internal returns (MarketDeploymentResult memory d) {
+    function _getOrDeployMarket(DeployMarketBase script) internal returns (MarketDeploymentResult memory d) {
         ProtocolAddresses memory p = RecordedProtocol.current();
         // The scripts keep no state across calls but `protocol` and `deployer`, which each deploy sets.
         vm.etch(MARKET_SENDER, address(script).code);
@@ -97,7 +97,7 @@ abstract contract ActivationMotions is Test {
         if (ILidoLend(p.core).market(d.id).lastUpdate == 0) _toActivate.push(script.activationParams(d));
     }
 
-    /// @notice Activates the markets that {_deployMarket} left, by their motions in one objection window, as the
+    /// @notice Activates the markets that {_getOrDeployMarket} left, by their motions in one objection window, as the
     ///         launch's pending motion script does (see {_activateByMotions}).
     function _activateMarkets() internal {
         if (_toActivate.length == 0) return;
