@@ -5,14 +5,14 @@ Run `forge test --offline --match-contract 'NavOracleReplay|NavMarketReplay' -vv
 ## Market settings
 
 The two parameter sets come from the Ethereum initialization events for
-[deJAAA](https://etherscan.io/tx/0x17bf7f6d6ac8da33470bc39091ccb4ae248479bca1ab005a4628de4c7c767cd5#eventlog)
+[deJAAA](https://etherscan.io/tx/0xf8d76145eb092cec8fca37ef37a6421e5a7e76055c484a622fbd3b765b35eed4#eventlog)
 and [deJTRSY](https://etherscan.io/tx/0x078840268d40150e0811fdfb9489851469740e3161f3d3bc9ee50cbd2794be79#eventlog).
 Both use a 12-hour delay, a 24-hour window and a seven-day maximum price age. The age limit is
 a constructor argument. Rates are continuous annual rates. All six columns below use basis points.
 
 | Market | Price above anchor | Price below anchor | Rise | Fall | Anchor below base | Anchor above base |
 |---|---:|---:|---:|---:|---:|---:|
-| deJAAA | 15 | 25 | 700 | 100 | 335 | 60 |
+| deJAAA | 15 | 25 | 700 | 100 | 300 | 60 |
 | deJTRSY | 5 | 10 | 550 | 50 | 190 | 5 |
 
 ## Recorded vault states
@@ -41,13 +41,10 @@ The keeper polls on five-minute UTC boundaries and waits at least one hour betwe
 
 ## Forward replay on deployed oracles
 
-[NavOracleForward](../../fork/NavOracleForward.t.sol) uses the [deJAAA](https://etherscan.io/address/0x9c9468e6b9a6d2b2e30f2080B2FD2a03ee0224De) and [deJTRSY](https://etherscan.io/address/0xED8C2eCb35353A7Ada106AFE827b42eE2e67aE08) proxies on the selected mainnet fork. As in `NavOracleSources`, a single mainnet market runs the suite. In the full market matrix it runs once on the mainnet WETH/wstETH target. The recorded-run mode uses the latest block. Leave `FORK_RUN` unset for the historical commands below. With `RPC_URL` exported, run the first command at the current head. The loop repeats the same tests at three historical blocks, including one where both anchors lag the NAV. Historical runs need an RPC serving those blocks. Both proxies exist from block 26599087.
+[NavOracleForward](../../fork/NavOracleForward.t.sol) uses the [deJAAA](https://etherscan.io/address/0xdB1D4eFB37462BA50610708c13F0d0c8b27BE228) and [deJTRSY](https://etherscan.io/address/0xED8C2eCb35353A7Ada106AFE827b42eE2e67aE08) proxies on the selected mainnet fork. As in `NavOracleSources`, a single mainnet market runs the suite. In the full market matrix it runs once on the mainnet WETH/wstETH target. The recorded-run mode uses the latest block. Leave `FORK_RUN` unset for the historical commands below. With `RPC_URL` exported, the command runs at the current head. A `FORK_BLOCK` from 26642905, where both proxies exist, runs it at that block, on an RPC serving it.
 
 ```bash
 forge test --match-path test/fork/NavOracleForward.t.sol -vv
-for block in 26602053 26611060 26631346; do
-  FORK_BLOCK="$block" forge test --match-path test/fork/NavOracleForward.t.sol -vv || exit 1
-done
 ```
 
 The opening price, timestamps, anchor, base, pending state and limits come from the selected block. The keeper can move the anchor during the first hold. The test reads the real vault until the first projected publication, then mocks only the vault conversion and its timestamp.
@@ -76,11 +73,11 @@ Assume each new mark arrives fresh at midnight UTC. Hold it until the next publi
 
 ## Paired scenarios
 
-Each pair uses the same inputs and keeper. Only the intervention run executes a vote 21 days after the first signal. This delay and the decisions below are test assumptions. The admin temporarily grants itself the manager role, applies the indicated changes and revokes that role in one transaction. The sizing checks in this suite apply only to the post-vote parameters, at 94% LLTV for credit or 96.5% for bills. The initial settings are inputs to the availability replay. These checks evaluate each simulated decision in isolation. They do not establish coverage across parameter changes or test an operational response time.
+Each pair uses the same inputs and keeper; the credit crisis adds a fast-vote run. Only the intervention and fast-vote runs execute a vote: 21 days after the first signal, the time of two 5-day Aragon votes, the 4-day minimum Dual Governance timelock and a week to prepare, or 10 days for the fast vote: one Aragon vote, the timelock and a day to prepare. These delays and the decisions below are test assumptions. The admin temporarily grants itself the manager role, applies the indicated changes and revokes that role in one transaction. The sizing checks in this suite apply only to the post-vote parameters, at 94% LLTV for credit or 96.5% for bills. The initial settings are inputs to the availability replay. These checks evaluate each simulated decision in isolation. They do not establish coverage across parameter changes or test an operational response time.
 
-- **Credit crisis.** Signal once NAV has spent a day below the lower bound and the anchor is at the floor at the time of the check. The anchor can reach the floor during that day. On April 9 the vote sets the upper price tolerance to 25 bp, the annual rise rate to 900 bp and the anchor premium limit to 40 bp. It also grants a separate committee the price acceptor role. The committee needs a new publication, at least a full day since both the vote and the start of the current same-side interruption, and an anchor at the corresponding limit. The test assumes independent confirmation of the current NAV and accepts exactly that value. This decision rule belongs to the simulation. The role itself does not enforce it.
+- **Credit crisis.** Signal at the first price stop, which a monitor sees as the first `PendingAnchorSet` event. On March 30, or March 19 in the fast-vote runs, the vote sets the upper price tolerance to 25 bp, the annual rise rate to 900 bp and the anchor premium limit to 40 bp. It also grants a separate committee the price acceptor role. The committee accepts the published NAV two hours after each price stop begins, or after the vote for a stop already under way: the time to check that the NAV is genuine. It keeps the role to the end of the run. This decision rule belongs to the simulation. The role itself does not enforce it.
 - **Crisis continuations.** All paths coincide through April 9. Compare the reconstructed rebound with fresh publications at the April 9 value for the rest of the year, and with four flat weeks followed by the same rebound shifted 28 days. Both alternatives use the same end date. Decisions use only observations already available.
-- **Sustained credit growth.** Signal on a new upward pending anchor with NAV above base. Set the upper price tolerance to 25 bp, annual rise rate to 1,200 bp and maximum anchor discount to 310 bp.
+- **Sustained credit growth.** Signal on a new upward pending anchor with NAV above base. Set the upper price tolerance to 25 bp and annual rise rate to 1,200 bp.
 - **Sustained bill growth.** Signal on the earlier of the same upward pending event or two consecutive fast publications at or above base. For each, compare with the latest mark 7–12 days earlier and require growth above 40 bp per 30 days, prorated by elapsed time. Set the upper price tolerance to 10 bp.
 
-Neither growth vote authorizes price acceptance. The 2022 credit and 2020 bill runs use the keeper alone.
+Neither growth vote authorizes price acceptance. The 2022 credit and 2020 bill runs use the keeper alone: their first price stop raises the same signal, and no vote follows.

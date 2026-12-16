@@ -21,7 +21,7 @@ contract NavOracleForwardTest is ForkStack {
     uint256 internal constant PERIOD = 52 weeks;
     uint256 internal constant POLL = 5 minutes;
     uint256 internal constant PRICE_SCALE = 1e6; // 18-decimal shares and 6-decimal USDC.
-    address internal constant DEJAAA_ORACLE = 0x9c9468e6b9a6d2b2e30f2080B2FD2a03ee0224De;
+    address internal constant DEJAAA_ORACLE = 0xdB1D4eFB37462BA50610708c13F0d0c8b27BE228;
     address internal constant DEJTRSY_ORACLE = 0xED8C2eCb35353A7Ada106AFE827b42eE2e67aE08;
 
     // Alphabetical key order for vm.parseJson.

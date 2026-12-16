@@ -24,14 +24,19 @@ contract NavMarketReplayTest is Test {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant POLL = 5 minutes;
     uint256 internal constant MAX_AGE = 7 days;
+    /// @dev From the first signal to the vote's execution: two Aragon votes, the minimum Dual Governance timelock
+    ///      and a week to prepare; the fast vote is one Aragon vote, the timelock and a day to prepare.
     uint256 internal constant VOTE_DELAY = 21 days;
+    uint256 internal constant FAST_VOTE_DELAY = 10 days;
     uint256 internal constant HISTORY_END = 1_797_250_667; // Exclusive, 2026-12-14 12:17:47 UTC.
     uint256 internal constant FEB_26 = 1_582_675_200; // 2020-02-26 00:00 UTC.
-    uint256 internal constant CRISIS_SIGNAL_AT = FEB_26 + 22 days; // March 19, a day below the lower bound.
+    uint256 internal constant CRISIS_SIGNAL_AT = FEB_26 + 12 days; // March 9, the first price stop.
     uint256 internal constant CREDIT_2023_START = 1_672_358_400;
     uint256 internal constant BILLS_2024_START = 1_703_808_000;
+    uint256 internal constant SYNTHETIC_START = 1_758_542_400; // 2025-09-22 12:00 UTC, a Monday.
     uint256 internal constant PRICE_SCALE = 1e6; // 18-decimal shares, 6-decimal USDC.
     address internal constant COMMITTEE = address(0xACCE);
+    uint256 internal constant COMMITTEE_DELAY = 2 hours; // To check that the published NAV is genuine.
 
     enum Market {
         DeJAAA,
@@ -66,20 +71,23 @@ contract NavMarketReplayTest is Test {
         Market market;
         Policy policy;
         uint256 cadence;
+        uint256 voteDelay;
         uint256 signal;
         uint256 executed;
         uint256 accepted;
         bool previousFastWeek;
         bool below;
-        uint256 sideSince;
         uint256 stoppedAt;
         uint256 interruptions;
         uint256 downtime;
         uint256 longest;
+        uint256 firstLongStop;
+        bool firstLongStopBelow;
     }
 
     MockCentrifugeVault internal vault;
     CentrifugeNavOracle internal oracle;
+    uint256 internal voteDelay = VOTE_DELAY; // From the first signal to the vote's execution.
 
     // ---
     // RECORDED VAULT HISTORY
@@ -101,8 +109,8 @@ contract NavMarketReplayTest is Test {
         _check({
             replay: _crisis(Path.Rebound, Policy.Keeper),
             signalAt: CRISIS_SIGNAL_AT,
-            interruptions: 21,
-            totalDowntime: 3468 hours,
+            interruptions: 20,
+            totalDowntime: 3480 hours,
             longestInterruption: 109 days,
             stoppedAtEnd: true,
             priceAcceptances: 0
@@ -113,11 +121,11 @@ contract NavMarketReplayTest is Test {
         _check({
             replay: _crisis(Path.Rebound, Policy.Crisis),
             signalAt: CRISIS_SIGNAL_AT,
-            interruptions: 15,
-            totalDowntime: 792 hours,
-            longestInterruption: 26 days,
+            interruptions: 20,
+            totalDowntime: 378 hours,
+            longestInterruption: 290 hours,
             stoppedAtEnd: false,
-            priceAcceptances: 0
+            priceAcceptances: 15
         });
     }
 
@@ -125,8 +133,8 @@ contract NavMarketReplayTest is Test {
         _check({
             replay: _crisis(Path.Delayed, Policy.Keeper),
             signalAt: CRISIS_SIGNAL_AT,
-            interruptions: 21,
-            totalDowntime: 3468 hours,
+            interruptions: 20,
+            totalDowntime: 3480 hours,
             longestInterruption: 81 days,
             stoppedAtEnd: true,
             priceAcceptances: 0
@@ -137,11 +145,11 @@ contract NavMarketReplayTest is Test {
         _check({
             replay: _crisis(Path.Delayed, Policy.Crisis),
             signalAt: CRISIS_SIGNAL_AT,
-            interruptions: 15,
-            totalDowntime: 828 hours,
-            longestInterruption: 26 days,
+            interruptions: 20,
+            totalDowntime: 378 hours,
+            longestInterruption: 290 hours,
             stoppedAtEnd: false,
-            priceAcceptances: 4
+            priceAcceptances: 15
         });
     }
 
@@ -161,11 +169,52 @@ contract NavMarketReplayTest is Test {
         _check({
             replay: _crisis(Path.Flat, Policy.Crisis),
             signalAt: CRISIS_SIGNAL_AT,
-            interruptions: 6,
-            totalDowntime: 684 hours,
-            longestInterruption: 26 days,
+            interruptions: 10,
+            totalDowntime: 358 hours,
+            longestInterruption: 290 hours,
             stoppedAtEnd: false,
-            priceAcceptances: 1
+            priceAcceptances: 5
+        });
+    }
+
+    /// @dev The same drawdown with a fast vote, executed on March 19 with the anchor on the floor: the committee
+    ///      ends that stop two hours later, and each later stop within two hours.
+    function test_stress_deJAAA_covid_fastVote() public {
+        voteDelay = FAST_VOTE_DELAY;
+        _check({
+            replay: _crisis(Path.Rebound, Policy.Crisis),
+            signalAt: CRISIS_SIGNAL_AT,
+            interruptions: 26,
+            totalDowntime: 126 hours,
+            longestInterruption: 26 hours,
+            stoppedAtEnd: false,
+            priceAcceptances: 21
+        });
+    }
+
+    function test_stress_deJAAA_delayedRecovery_fastVote() public {
+        voteDelay = FAST_VOTE_DELAY;
+        _check({
+            replay: _crisis(Path.Delayed, Policy.Crisis),
+            signalAt: CRISIS_SIGNAL_AT,
+            interruptions: 26,
+            totalDowntime: 126 hours,
+            longestInterruption: 26 hours,
+            stoppedAtEnd: false,
+            priceAcceptances: 21
+        });
+    }
+
+    function test_stress_deJAAA_permanentLoss_fastVote() public {
+        voteDelay = FAST_VOTE_DELAY;
+        _check({
+            replay: _crisis(Path.Flat, Policy.Crisis),
+            signalAt: CRISIS_SIGNAL_AT,
+            interruptions: 16,
+            totalDowntime: 106 hours,
+            longestInterruption: 26 hours,
+            stoppedAtEnd: false,
+            priceAcceptances: 11
         });
     }
 
@@ -173,7 +222,7 @@ contract NavMarketReplayTest is Test {
         Mark[] memory path = _index("credit2022", 1_640_908_800, 252);
         _check({
             replay: _run(path, 1_672_444_800, Market.DeJAAA, Policy.Keeper, POLL),
-            signalAt: 0,
+            signalAt: 1_645_660_800, // 2022-02-24, the first price stop.
             interruptions: 24,
             totalDowntime: 288 hours,
             longestInterruption: 12 hours,
@@ -203,7 +252,7 @@ contract NavMarketReplayTest is Test {
         Mark[] memory path = _index("bills2020", FEB_26, 72);
         _check({
             replay: _run(path, FEB_26 + 104 days, Market.DeJTRSY, Policy.Keeper, 6 hours),
-            signalAt: 0,
+            signalAt: FEB_26 + 9 days,
             interruptions: 1,
             totalDowntime: 12 hours,
             longestInterruption: 12 hours,
@@ -265,6 +314,24 @@ contract NavMarketReplayTest is Test {
     }
 
     // ---
+    // SYNTHETIC CREDIT PATH
+    // ---
+
+    /// @dev `NavOracleReplay`'s credit fund path, about twice as volatile as deJAAA's history, with deJAAA's
+    ///      parameters and this keeper: the price stops on its sharpest days, and each stop ends within a day.
+    function test_synthetic_deJAAA() public {
+        _check({
+            replay: _run(_creditPath(), SYNTHETIC_START + 366 days - 1, Market.DeJAAA, Policy.Keeper, POLL),
+            signalAt: SYNTHETIC_START + 115 days, // The first price stop.
+            interruptions: 6,
+            totalDowntime: 84 hours,
+            longestInterruption: 24 hours,
+            stoppedAtEnd: false,
+            priceAcceptances: 0
+        });
+    }
+
+    // ---
     // OBSERVATIONS
     // ---
 
@@ -320,6 +387,8 @@ contract NavMarketReplayTest is Test {
         uint256 end = FEB_26 + 366 days;
         if (continuation != Path.Rebound) path = _extendLoss(path, end, continuation == Path.Delayed);
         r = _run(path, end, Market.DeJAAA, policy, POLL);
+        assertEq(r.firstLongStop, FEB_26 + 21 days, "the first stop past one delay: March 18");
+        assertTrue(r.firstLongStopBelow, "the first stop past one delay: on the floor");
     }
 
     function _extendLoss(Mark[] memory original, uint256 end, bool delayed) internal pure returns (Mark[] memory path) {
@@ -351,6 +420,30 @@ contract NavMarketReplayTest is Test {
         return trimmed;
     }
 
+    /// @dev `NavOracleReplay._businessDaySeries(CREDIT_DAILY, CREDIT_NOISE, CREDIT_DIP_DAY, CREDIT_DIP)`: business-day
+    ///      strikes of a 4.25% yield with up to 0.08% of noise either way and a 0.21% fall on day 163, from 1.05,
+    ///      scaled to deJAAA's NAV of about 1.0586 in December 2026. One fresh mark a day.
+    function _creditPath() internal pure returns (Mark[] memory path) {
+        path = new Mark[](366);
+        uint256 nav = 1.05e18;
+        uint256 lastStrike;
+        for (uint256 d; d <= 365; ++d) {
+            uint256 weekday = d % 7;
+            if (d != 0 && weekday < 5 && !(d / 7 == 13 && weekday >= 3)) {
+                if (d == 163) {
+                    nav = Math.mulDiv(nav, WAD - 0.0021e18, WAD);
+                } else {
+                    nav += Math.mulDiv(nav, uint256(0.0425e18) / 365 * (d - lastStrike), WAD);
+                    uint256 move = uint256(keccak256(abi.encode(d))) % (2 * 0.0008e18 + 1);
+                    nav = Math.mulDiv(nav, WAD - 0.0008e18 + move, WAD);
+                }
+                lastStrike = d;
+            }
+            uint256 t = SYNTHETIC_START + d * 1 days;
+            path[d] = Mark({arrival: t, marker: t, nav: Math.mulDiv(nav, 1.0586e18, 1.05e18)});
+        }
+    }
+
     function _growth(Market market, Policy policy) internal returns (Replay memory r) {
         Mark[] memory path;
         uint256 end;
@@ -376,6 +469,7 @@ contract NavMarketReplayTest is Test {
     {
         r.market = market;
         r.cadence = cadence;
+        r.voteDelay = voteDelay;
         r.policy = policy;
         r.state = _deploy(market, path[0]);
         for (uint256 i; i < path.length; ++i) {
@@ -388,9 +482,10 @@ contract NavMarketReplayTest is Test {
             while (t < until) {
                 _at(t, m);
                 if (t == m.arrival) _checkPrice(r.state, m.nav);
-                if (_hasVote(policy) && r.signal != 0 && t == r.signal + VOTE_DELAY) _execute(r, t);
+                if (_hasVote(policy) && r.signal != 0 && t == r.signal + r.voteDelay) _execute(r, t);
                 _poll(r, t, m.nav);
                 _observe(r, path, i, t);
+                _checkLongStop(r, t);
                 _checkPrice(r.state, m.nav);
                 uint256 next = _next(r, m.nav, t, until);
                 if (r.stoppedAt != 0) {
@@ -406,7 +501,7 @@ contract NavMarketReplayTest is Test {
     }
 
     /// @dev Skip idle polls, but never skip a pending window opening, its first expired tick,
-    ///      the first eligible drift, a day of price failure or an executable vote.
+    ///      the first eligible drift, the committee's acceptance or an executable vote.
     function _next(Replay memory r, uint256 q, uint256 t, uint256 until) internal pure returns (uint256 next) {
         TrailingAnchorOracleState memory s = r.state;
         next = until;
@@ -416,8 +511,9 @@ contract NavMarketReplayTest is Test {
         } else if (q != s.anchorPrice && !(q < s.anchorPrice && s.anchorPrice <= s.floor())) {
             next = Math.min(next, Math.ceilDiv(Math.max(t + 1, s.anchorAt + 1 hours), r.cadence) * r.cadence);
         }
-        if (r.sideSince != 0 && t < r.sideSince + 1 days) next = Math.min(next, r.sideSince + 1 days);
-        if (r.signal != 0 && t < r.signal + VOTE_DELAY) next = Math.min(next, r.signal + VOTE_DELAY);
+        uint256 acceptAt = Math.max(r.executed, r.stoppedAt) + COMMITTEE_DELAY;
+        if (r.executed != 0 && r.stoppedAt != 0 && t < acceptAt) next = Math.min(next, acceptAt);
+        if (r.signal != 0 && t < r.signal + r.voteDelay) next = Math.min(next, r.signal + r.voteDelay);
         assertGt(next, t);
     }
 
@@ -449,26 +545,34 @@ contract NavMarketReplayTest is Test {
         bool stopped = below || m.nav > s.upperBound();
         if (!stopped) {
             r.stoppedAt = 0;
-            r.sideSince = 0;
         } else {
             if (r.stoppedAt == 0) {
                 ++r.interruptions;
                 r.stoppedAt = t;
             }
-            if (r.sideSince == 0 || below != r.below) r.sideSince = t;
             r.below = below;
         }
         if (r.signal == 0) {
             if (r.policy == Policy.Growth || r.policy == Policy.GrowthControl) {
                 if (_growthAlert(r, path, i, t)) r.signal = t;
-            } else if (below && s.anchorPrice == s.floor() && t >= r.sideSince + 1 days) {
+            } else if (stopped) {
                 r.signal = t;
             }
         }
-        if (r.policy != Policy.Crisis || r.executed == 0 || !stopped || t != m.arrival) return;
-        if (t < Math.max(r.executed, r.sideSince) + 1 days) return;
-        if (s.anchorPrice != (below ? s.floor() : s.ceiling())) return;
+        if (r.policy != Policy.Crisis || r.executed == 0 || !stopped) return;
+        if (t < Math.max(r.executed, r.stoppedAt) + COMMITTEE_DELAY) return;
         _accept(r, t, m.nav);
+    }
+
+    /// @dev A stop that outlasts one re-anchor delay holds the anchor on the floor with the NAV below the bounds, or
+    ///      on the ceiling with the NAV above them. Records when the first such stop began, and its side.
+    function _checkLongStop(Replay memory r, uint256 t) internal pure {
+        TrailingAnchorOracleState memory s = r.state;
+        if (r.stoppedAt == 0 || t < r.stoppedAt + s.reanchorDelay) return;
+        assertEq(s.anchorPrice, r.below ? s.floor() : s.ceiling(), "a stop past one delay sits on a limit");
+        if (r.firstLongStop != 0) return;
+        r.firstLongStop = r.stoppedAt;
+        r.firstLongStopBelow = r.below;
     }
 
     /// @dev Both funds watch an upward pending anchor above base. For bills also check for two
@@ -510,7 +614,6 @@ contract NavMarketReplayTest is Test {
         } else if (r.market == Market.DeJAAA) {
             p.maxPriceAboveAnchor = 0.0025e18;
             p.maxAnchorContinuousRiseRate = 0.12e18;
-            p.maxAnchorBelowBase = 0.031e18;
         } else {
             p.maxPriceAboveAnchor = 0.001e18;
         }
@@ -526,7 +629,8 @@ contract NavMarketReplayTest is Test {
         if (r.policy == Policy.Crisis) oracle.grantRole(oracle.PRICE_ACCEPTOR_ROLE(), COMMITTEE);
     }
 
-    /// @dev Assume an independent party has confirmed exactly this fresh NAV. The clock only determines eligibility.
+    /// @dev The committee accepts the published NAV `COMMITTEE_DELAY` after a stop begins, or after the vote for a
+    ///      stop already under way, assuming it has confirmed the NAV by then.
     function _accept(Replay memory r, uint256 t, uint256 nav) internal {
         _checkPrice(r.state, nav);
         vm.prank(COMMITTEE);
@@ -535,7 +639,6 @@ contract NavMarketReplayTest is Test {
         _checkState(r.state);
         assertEq(oracle.price(), nav * PRICE_SCALE);
         r.stoppedAt = 0;
-        r.sideSince = 0;
         ++r.accepted;
     }
 
@@ -579,7 +682,7 @@ contract NavMarketReplayTest is Test {
                 "stopped at limit"
             );
         }
-        assertEq(replay.executed, _hasVote(replay.policy) ? replay.signal + 21 days : 0, "decision time");
+        assertEq(replay.executed, _hasVote(replay.policy) ? replay.signal + replay.voteDelay : 0, "decision time");
         assertEq(oracle.getRoleMemberCount(oracle.MANAGER_ROLE()), 0);
         assertEq(oracle.getRoleMemberCount(oracle.PRICE_ACCEPTOR_ROLE()), replay.policy == Policy.Crisis ? 1 : 0);
         assertEq(oracle.hasRole(oracle.PRICE_ACCEPTOR_ROLE(), COMMITTEE), replay.policy == Policy.Crisis);
@@ -628,7 +731,7 @@ contract NavMarketReplayTest is Test {
             maxPriceBelowAnchor: credit ? uint64(0.0025e18) : uint64(0.001e18),
             maxAnchorContinuousRiseRate: credit ? uint64(0.07e18) : uint64(0.055e18),
             maxAnchorContinuousFallRate: credit ? uint64(0.01e18) : uint64(0.005e18),
-            maxAnchorBelowBase: credit ? uint64(0.0335e18) : uint64(0.019e18),
+            maxAnchorBelowBase: credit ? uint64(0.03e18) : uint64(0.019e18),
             maxAnchorAboveBase: credit ? uint64(0.006e18) : uint64(0.0005e18),
             reanchorDelay: 12 hours,
             reanchorWindow: 1 days
