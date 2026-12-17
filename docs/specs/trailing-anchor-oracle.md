@@ -68,7 +68,7 @@ A line's bounds are the bounds around an anchor that sits on it. From `A` = `H` 
 
 ### Examples
 
-The examples use illustrative values, not any market's: bounds of +0.05% and −0.1%, rates of 0.06 up and 0.01 down, a floor 1% under `H`, a ceiling 0.2% over it, a 6-hour delay and a 1-day window. A keeper calls `updateAnchor()` every hour, and prices are in % of the seed. The charts plot the oracle's state after each hour's update.
+The examples use illustrative values: bounds of +0.05% and −0.1%, rates of 0.06 up and 0.01 down, a floor 1% under `H`, a ceiling 0.2% over it, a 6-hour delay and a 1-day window. A keeper calls `updateAnchor()` every hour, and prices are in % of the seed. The charts plot the oracle's state after each hour's update.
 
 **Example 1: a real fall within the floor lands after one delay.** The source falls 0.5% at 1h. The update at 1h records it as the pending anchor, the updates from 2h to 6h hold it, and the update at 7h moves the anchor onto it. `price()` reverts from 1h to 7h.
 
@@ -103,7 +103,7 @@ The examples use illustrative values, not any market's: bounds of +0.05% and −
 | `reanchorDelay` | `uint40`, seconds | `x ≥ MIN_REANCHOR_DELAY` (1 hour), `e^(maxAnchorContinuousRiseRate × x / (1e18 × 365 days)) − 1 ≤ maxPriceAboveAnchor / 1e18` and `1 − e^(−maxAnchorContinuousFallRate × x / (1e18 × 365 days)) ≤ maxPriceBelowAnchor / 1e18` | how long a pending anchor waits before a re-anchor |
 | `reanchorWindow` | `uint40`, seconds | `x ≥ MIN_REANCHOR_WINDOW` (1 hour) | how long after the delay a re-anchor may come before the pending anchor expires |
 
-The contract does not check the [sizing rule](#choosing-values), because it does not know the LLTV of the markets that read it. The deployment preflight checks the rule at the LLTV of the market, and the acceptance suite makes the same check on the live deployment. The manager must keep the rule in each later `setParameters` call. No contract makes this check, so a too-wide corridor from a `setParameters` call stays until the manager corrects it.
+The contract does not check the recommended [sizing rule](#choosing-values), because it does not know the LLTV of the markets that read it.
 
 Every `e^y − 1` in the contract is the sum of the first three Taylor terms, `y + y²/2 + y³/6`, each rounded down. This sum is never more than `e^y − 1`. Every `1 − e^(−y)` is `c / (1 + c)`, rounded down, where `c` is that sum for `y`. This value is never more than `1 − e^(−y)`.
 
@@ -199,14 +199,14 @@ What follows:
 
 ## Setup and privileged actions
 
-`initialize(admin, parameters, minPrice, maxPrice)` stores the parameters as `setParameters` does, seeds the anchor and `basePrice` from the current price with `AnchorSet(price, block.timestamp, true)`, and grants `DEFAULT_ADMIN_ROLE` to `admin`. It reverts with `UnexpectedPrice(currentPrice, minPrice, maxPrice)` when the current price is outside `[minPrice, maxPrice]`, as `acceptPrice` does. Thus, a wrong source value at deployment causes a revert. No action writes a zero anchor, and no caller chooses the price: each reads the source.
+`initialize(admin, parameters, minPrice, maxPrice)` stores the parameters as `setParameters` does, seeds the anchor and `basePrice` from the current price with `AnchorSet(price, block.timestamp, true)`, and grants `DEFAULT_ADMIN_ROLE` to `admin`. It reverts with `UnexpectedPrice(currentPrice, minPrice, maxPrice)` when the current price is outside `[minPrice, maxPrice]`, as `acceptPrice` does. No action writes a zero anchor, and no caller chooses the price: each reads the source.
 
 **`acceptPrice(minPrice, maxPrice)`**, for `PRICE_ACCEPTOR_ROLE`, moves the anchor onto the current price at any distance, past the floor or the ceiling included. It sets `basePrice` to that price, drops the pending anchor and emits `AnchorSet(price, block.timestamp, true)`.
 
-- It reverts with `UnexpectedPrice(currentPrice, minPrice, maxPrice)` when the current price is outside `[minPrice, maxPrice]`, so a price that moved after the acceptor's check is refused. The range is its only binding: it has no deadline.
+- It reverts with `UnexpectedPrice(currentPrice, minPrice, maxPrice)` when the current price is outside `[minPrice, maxPrice]`, so a price that moved out of the range after the acceptor's check is refused. The range is its only binding: it has no deadline.
 - A reverting source makes it revert with the source's error, and a zero current price with `ZeroPrice`, inside the range or outside it.
 
-**`setParameters(parameters)`**, for `MANAGER_ROLE`, sets all eight parameters at once and drops the pending anchor, which restarts the delay of a waiting move even with unchanged values. The anchor and `basePrice` stay. It reverts, as `initialize` does, when a value is outside its range in [Parameters](#parameters). Each check has its own error, which carries the values that failed it. Each change applies in the same transaction:
+**`setParameters(parameters)`**, for `MANAGER_ROLE`, sets all eight parameters at once and drops the pending anchor, which restarts the delay of a waiting move even with unchanged values. The anchor and `basePrice` stay. It reverts, as `initialize` does, when a value is outside its range in [Parameters](#parameters). Each check has its own error. Each change applies in the same transaction:
 
 - a tighter bound can make `price()` revert at once, and a wider one let a price through with no pending anchor;
 - a new rate applies to the time since the anchor was last set, so a higher one lets the next drift go further, up to one bound;
@@ -226,7 +226,7 @@ currentPrice ≤ anchor0 × (1 + maxPriceAboveAnchor / 1e18) × e^(maxAnchorCont
 currentPrice ≥ anchor0 × (1 − maxPriceBelowAnchor / 1e18) × e^(−maxAnchorContinuousFallRate × T / (1e18 × 365 days))
 ```
 
-Each limit is the bound times its rate compounded continuously, for any schedule of updates. At the examples' values, a source can keep to the edge of the bounds. It then moves the price by at most +0.54% or −0.18% in 30 days, and +6.24% or −1.09% in a year. Upward that is a creep no update stops. Over a flat real price at a 98% LLTV, it reaches 1.43% in about 83 days, where a position borrowed at LLTV at the inflated price can be liquidated only at a loss to suppliers, and 2.04% in about 120, where that position is insolvent at the real price. Over an asset with a yield, the gap grows only at `maxAnchorContinuousRiseRate` less the yield. A monitor that compares the anchor's rise with the asset's yield must catch the creep well before.
+Each limit is the bound times its rate compounded continuously, for any schedule of updates. At the examples' values, a source can keep to the edge of the bounds. It then moves the price by at most +0.55% or −0.19% in 30 days, and +6.24% or −1.10% in a year. Upward that is a creep no update stops. Over a flat real price at a 98% LLTV, it reaches 1.43% in about 83 days, where a position borrowed at LLTV at the inflated price can be liquidated only at a loss to suppliers, and 2.04% in about 120, where that position is insolvent at the real price. If the real price grows at a continuous rate `g`, the upper bound on the ratio of the oracle's price to the real price grows at the continuous rate `maxAnchorContinuousRiseRate − g` between re-anchors. This creep requires off-chain monitoring.
 
 Through re-anchors:
 
@@ -240,35 +240,36 @@ While `price()` reverts, the priced actions revert: borrowing, collateral withdr
 A freeze stops borrowing but leaves liquidation and settlement running, and a pause stops every hooked action ([Market controller](market-controller.md)). Updates go on under both, so a pending anchor can re-anchor meanwhile.
 
 > [!WARNING]
-> **A move past the bounds stops the price for a delay and then lands, upward at most on the ceiling and downward at most on the floor.**
-> - On a real fall, liquidations wait at least `reanchorDelay`. Lenders can withdraw free liquidity meanwhile at a share price that does not yet count the bad debt the later liquidations realize. A real fall past the floor's bounds, or a real rise past the ceiling's, waits for the price acceptor or the manager, and the priced actions with it.
-> - A faulty value that stays past the delay is priced the same way, up to its line. Upward, one past the ceiling's bounds keeps the price reverting, and one up to their top becomes the price: at most `maxAnchorAboveBase` and the upper bound over `H`, which [the sizing rule](#choosing-values) covers. A freeze within the delay stops borrowing against it but not settlement, which then short-pays exiting lenders by up to that much. The re-anchor does not move `H`; the drifts that follow the value raise `H`, and the floor with it, by at most `maxPriceAboveAnchor` of the ceiling.
+> **A move past the bounds stops the price while the source stays outside them; after the delay, a re-anchor moves the anchor toward it, upward at most onto the ceiling and downward at most onto the floor.**
+> - On a real fall, liquidations wait until the source is within the bounds again: by its return, a re-anchor after the delay of the pending anchor it applies, or the price acceptor or the manager. Lenders can withdraw free liquidity meanwhile at a share price that does not yet count the bad debt the later liquidations realize. A real fall past the floor's bounds, or a real rise past the ceiling's, waits for the source to return or for the price acceptor or the manager, and the priced actions with it.
+> - A faulty value that stays past the delay is priced the same way, up to its line. Upward, one past the ceiling's bounds keeps the price reverting, and one up to their top becomes the price: at most `maxAnchorAboveBase` and the upper bound over `H`, which parameters within [the sizing rule](#choosing-values) cover. A freeze within the delay stops borrowing against it but not settlement, which then short-pays exiting lenders by up to that much. The re-anchor does not move `H`; the drifts that follow the value raise `H`, and the floor with it, by at most `maxPriceAboveAnchor` of the ceiling.
 > - Against a downward one above the floor's lower bound, once it has landed, only a pause or a pricing suspension stops liquidation and settlement, and it must hold until the source is fixed or the proxy admin upgrades the oracle to a working source.
 
 ## Choosing values
 
-The contract does not check the sizing rule below. The deployment preflight checks it at the LLTV of each market it creates. The manager must keep it in each `setParameters` call, for the highest LLTV among the markets that read the oracle.
+The sizing rule below is recommended at the highest LLTV among the markets that read the oracle, where `LLTV × LIF` is largest.
 
-| Parameter | At least | At most |
+| Parameter | Too low | Too high |
 |---|---|---|
-| `maxPriceAboveAnchor`, `maxPriceBelowAnchor` | the largest honest move between two source values, plus how far the anchor lags a source faster than the rates | the move the markets can take with no delay, and the sizing rule below |
-| `maxAnchorContinuousRiseRate` | the asset's highest honest yield | close to that yield: it is the rate of a faulty creep |
-| `maxAnchorContinuousFallRate` | the fastest honest decline to follow without a stop | under `−ln(1 − maxPriceBelowAnchor) × 365 days / (reanchorDelay + the keeper's interval)` |
-| `maxAnchorBelowBase` | the deepest honest fall from a high | the sizing rule below |
-| `maxAnchorAboveBase` | the largest honest rise over `basePrice` that drifts do not follow | the sizing rule below |
-| `reanchorDelay` | the time to pause the markets | how long the markets can go without liquidations, and under `ln(1 + maxPriceAboveAnchor) × 365 days / maxAnchorContinuousRiseRate` less the keeper's interval |
-| `reanchorWindow` | the keeper's interval | a few keeper intervals: until the window ends, a pending anchor that an unseen return left can stand in for a later move's delay |
+| `maxPriceAboveAnchor`, `maxPriceBelowAnchor` | a routine publication stops the price when its gap from the anchor before the update, lag included, exceeds the bound | a wrong value inside a bound is priced at once |
+| `maxAnchorContinuousRiseRate`, `maxAnchorContinuousFallRate` | growth or decline faster than the rate builds lag until a publication passes a bound; an APY `a` is the rate `ln(1 + a)` | a wrong source creeps at the rate |
+| `maxAnchorBelowBase`, `maxAnchorAboveBase` | a real move past the floor's or the ceiling's bounds can stop the price until the source returns or the price acceptor or the manager acts; a wider ceiling only delays this for growth faster than the rise rate | a wrong move that stays past the delay is priced as far as the line's bound |
+| `reanchorDelay` | a wrong move lands before the operators stop the markets: the delay counts from the update that records the move, and a freeze leaves liquidation and settlement running | each honest move past a bound can stop liquidation for longer; once `rate × (reanchorDelay + l)` passes `ln(1 + maxPriceAboveAnchor)` up or `−ln(1 − maxPriceBelowAnchor)` down, with `l` the time from the end of the delay to an included update and the times in years, a source still moving at the rate outruns the re-anchor. The contract checks this with `l = 0` |
+| `reanchorWindow` | a pending anchor expires before a late update applies it, and the move waits another delay | a pending anchor that an unseen return left stands in for a later move's delay until the window ends |
 
-Below the "At least" column, honest moves stop the price: a move past the bounds for a delay; a yield or a decline faster than the rates each time the anchor's lag passes a bound; a fall past the floor or a rise past the ceiling until the price acceptor or the manager acts; and an expired pending anchor for another delay. The contract checks the delay against both rates, without the keeper's interval. Past either rate's limit, a source that keeps moving at that rate after a move past the bound lands short of every re-anchor and keeps the price stopped while it moves and for up to two delays after.
-
-The sizing rule keeps a position borrowed at LLTV against the highest price the oracle returns, `ceilingPrice × (1 + maxPriceAboveAnchor)`, covering its debt and incentive in a full liquidation at the lowest one, `floorPrice × (1 − maxPriceBelowAnchor)`, with the parameters as plain fractions:
+For a fixed parameter set between price acceptances, while the anchor is between the floor and the ceiling, the sizing rule keeps a position borrowed at LLTV against the highest price the oracle returns, `ceilingPrice × (1 + maxPriceAboveAnchor)`, covering its unchanged debt and incentive in a full liquidation at the lowest one, `floorPrice × (1 − maxPriceBelowAnchor)`, with the parameters as plain fractions:
 
 ```text
 (1 − maxAnchorBelowBase) × (1 − maxPriceBelowAnchor) ≥ LLTV × LIF × (1 + maxAnchorAboveBase) × (1 + maxPriceAboveAnchor)
 LIF = min(1.15, 1 / (1 − 0.3 × (1 − LLTV)))
 ```
 
-`LIF` is the core's liquidation incentive factor. `maxAnchorBelowBase` and `maxAnchorAboveBase` share one budget: at the examples' bounds and a 98% LLTV, a floor 1% under `H` leaves a ceiling at most 0.26% over it, and a 0.2% ceiling a floor at most 1.06% under it; with ±0.3% bounds at 92%, a 4% floor leaves 1.23%. The rule holds however the source grew before, since a position opens only at a price the oracle returned and `H` never falls without an acceptance. A narrower `maxAnchorBelowBase` or `maxAnchorAboveBase` leaves an anchor already past its new line where it is, and a position opened under wider bounds keeps its debt, so the rule must hold for the widest values of all four parameters set since the last acceptance. The contract checks only the values of each call. Interest that accrues while a market waits on a line eats into it, so keep some slack under the limit.
+`LIF` is the core's liquidation incentive factor. `maxAnchorBelowBase` and `maxAnchorAboveBase` share one budget: at the examples' bounds and a 98% LLTV, a floor 1% under `H` leaves a ceiling at most 0.26% over it, and a 0.2% ceiling a floor at most 1.06% under it; with ±0.3% bounds at 92%, a 4% floor leaves 1.23%. The rule holds however the source grew before, since a position opens only at a price the oracle returned and `H` never falls without an acceptance.
+
+> [!WARNING]
+> - **Parameters wider than the rule** can return a price at which a liquidator seizes all the collateral and leaves debt unpaid. Tighter ones can stop the price instead, and the stop does not cure a real loss.
+> - **Interest** is outside the rule: until a liquidation can execute, through each delay, pause and wait for the price acceptor or the manager, the debt grows by up to `e^(borrowRate × time) − 1` at the highest borrow rate. Leave that much margin in the rule.
+> - **Earlier parameters** still matter: debt borrowed under them remains, and a narrower line leaves an anchor already past it where it is, so two calls that each keep the rule can together break it. At a 98% LLTV and the examples' bounds: the floor at `H` and the ceiling 1.27% over it, a re-anchor up, then the floor 1.26% under `H` and the ceiling at it, a re-anchor down. As a conservative screen, check the rule with the widest value of each of the four distances since `initialize` or the last acceptance. Loans opened before the last acceptance are outside this screen.
 
 ## Invariants
 
@@ -301,7 +302,7 @@ The invariants hold for one storage namespace behind its proxy, from its `initia
 |---|---|---|
 | Price source | set the current price | report a wrong price inside the bounds, revert, or keep a wrong value outside them for a delay: [What a faulty source can do](#what-a-faulty-source-can-do) |
 | Anyone | call `updateAnchor()` and `price()`, and so pick when an update runs | nothing: an update takes only the source's own value and chooses only when a drift, a record or a re-anchor happens |
-| Keeper | call `updateAnchor()` after each change of the source and in each window | stop updating: drifts and re-anchors need updates, and short of the price acceptor and the manager, only an update drops a pending anchor a passing wrong value left. Without updates, a source that grows at a yield `g` leaves the upper bound after about `maxPriceAboveAnchor / g`, and `price()` reverts. Once the source is more than one bound above the ceiling, an update moves the anchor only onto the ceiling, and the market prices again only after `acceptPrice`, or after the manager widens the ceiling or the upper bound |
+| Keeper | call `updateAnchor()` after each change of the source and in each window | stop updating: drifts and re-anchors need updates, and short of the price acceptor and the manager, only an update drops a pending anchor a passing wrong value left. Without updates, a source that grows at a yield `g` leaves the upper bound after about `maxPriceAboveAnchor / g`, and `price()` reverts. Once the source is more than one bound above the ceiling, a re-anchor moves the anchor at most onto the ceiling, and the market prices again only when the source comes back within the bounds, after `acceptPrice`, or after the manager widens the ceiling or the upper bound |
 | Block proposer | choose which block includes an update, and so the time it reads | nothing for safety: the time moves only the rates' reach, a pending anchor's delay and window, and the end of a suspension, by as long as a proposer can hold an update back |
 | `PRICE_ACCEPTOR_ROLE` | move the anchor to the current source price at any distance, past the floor or the ceiling included, inside a range it passes, at once, restarting `basePrice` there | pass a range it has not checked |
 | `MANAGER_ROLE` | set the bounds, `maxAnchorBelowBase` and `maxAnchorAboveBase` up to almost a whole price, with no check of the sizing rule, the rise rate and the fall rate up to `1e18`, a rise of about 171.8% and a fall of about 63.2% a year, the delay down to an hour and the window, each at once; drop the pending anchor with any `setParameters` call, again and again; suspend pricing for up to 7 days per call, again and again, or lift the suspension | loosen the parameters until the checks mean nothing; or tighten them, suspend pricing or drop pending anchors again and again to stop the markets or keep a real move off the price |
@@ -315,8 +316,6 @@ What the code does not check:
 - **Source age.** `UsdyNavOracle` does not read when the source last updated, and an anchor never goes stale. A USDY source that stops changing stays priced; a monitor and the markets' freeze have to catch it. `CentrifugeNavOracle` reverts on a vault price stamp older than `MAX_PRICE_AGE`. The stamp is the later of the share price's and the asset price's, so a newer asset price can hide an older share price. `ChainlinkOracle` reverts on a feed value written more than `MAX_PRICE_AGE` ago; the feed's `updatedAt` is when the feed wrote the value, so a value that stops changing stays priced while the feed keeps writing it.
 - **Source binding.** The base reads `loanToken` and `collateralToken` only for their decimals. Nothing ties the USDY source to the USDY token. `CentrifugeNavOracle` requires the vault's share token to be the collateral token and its asset to be the loan token. Nothing ties a `ChainlinkOracle` feed to its token; `initialize`'s price range is the only check that the feed prices the collateral.
 - **Loan-token price.** One loan token counts as one unit of the source's currency, and the oracle does not read the loan token's own price. This is an accepted risk. A loan token below one unit makes the price too low, so borrowers can be liquidated early. A loan token above one unit makes the price too high by the same fraction. At a 98% LLTV, the sizing budget for a high price is 1.43%, so a 1% move uses most of it. For `CentrifugeNavOracle` the source's currency is the loan token: the vault converts the share price at the pool's own price of the loan token.
-- **Sizing by the manager.** No contract checks the sizing rule. A `setParameters` call with a too-wide corridor lets a faulty source leave bad debt. A parameter change is a Lido DAO governance action, and its reviewers must check the rule.
-- **Earlier parameters.** The sizing rule speaks for one set of values, and the anchor keeps its place past a new floor or ceiling. Two calls that each pass the rule can together break it. An example at a 98% LLTV: the first call sets no floor and a 1.27% ceiling, and a re-anchor moves the anchor up. The second call sets no ceiling and a 1.26% floor, and a re-anchor moves the anchor down. The lowest price is then under the debt of a position opened at the highest price.
 - **Market value.** The price is the source's value. A secondary-market discount of the collateral token, or limits on redeeming it, are not reflected.
 
 ## Interfaces and stored data
@@ -363,7 +362,7 @@ The constructor reverts with `UnsupportedDecimals` when `36 + loanDecimals < col
 | `CentrifugeNavOracle` | `(vault, maxPriceAge, loanToken, collateralToken)` | vault `priceLastUpdated()`, then `convertToAssets(10^36 / PRICE_SCALE)` | share price in the loan token, 18 decimals |
 | `ChainlinkOracle` | `(feed, maxPriceAge, loanToken, collateralToken)` | the feed's `latestRoundData()` | the feed's `answer`, scaled from its `decimals()` to 18 decimals |
 
-The fork tests read these mainnet sources:
+Mainnet sources:
 
 | Source | Address | Collateral |
 |---|---|---|
@@ -395,7 +394,7 @@ Each adapter returns the source's value as is: one loan token counts as one unit
 
 ### Storage
 
-Each adapter stores its state at `erc7201("lido.lend.storage.<ContractName>")`, in four slots, with packed fields from the low bits up. The fields are grouped by use, so a drift reads three slots and writes one. The base is `0x122c02b6c23a425b38bb372a8ef92bda1cb6c1f0f92387327be1d4669516e800` for `UsdyNavOracle`, `0xadd8a162807c0a5c641cbb443f3a5adf7735f0856ce3d3f8789bb5d6d97ba000` for `CentrifugeNavOracle` and `0x2b94dcc1f7c452973fef7f3857ccee6b1304e3e10b7af5d9d15a3e1188eb9000` for `ChainlinkOracle`.
+Each adapter stores its state at `erc7201("lido.lend.storage.<ContractName>")`, in four slots, with packed fields from the low bits up. The fields are grouped by use, so a drift with no pending anchor reads at most three slots and writes at most one. The base is `0x122c02b6c23a425b38bb372a8ef92bda1cb6c1f0f92387327be1d4669516e800` for `UsdyNavOracle`, `0xadd8a162807c0a5c641cbb443f3a5adf7735f0856ce3d3f8789bb5d6d97ba000` for `CentrifugeNavOracle` and `0x2b94dcc1f7c452973fef7f3857ccee6b1304e3e10b7af5d9d15a3e1188eb9000` for `ChainlinkOracle`.
 
 | Slot | Fields, with bits |
 |---|---|

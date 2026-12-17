@@ -13,7 +13,7 @@ Oracle for a market. It returns the price of the collateral token in the loan to
 Each adapter reads one source in `_currentPrice()`. Each adapter has its own storage namespace, so an upgrade to a different adapter does not read the old anchor. The oracle assumes that one loan token is worth one unit of the source currency, for example 1 USDC = 1 USD. Anyone can call `updateAnchor()`:
 
 - Price inside the bounds: the anchor moves toward the price, limited by the rise and fall rates. This is a drift.
-- Price outside the bounds: the update records it as the pending anchor. If the price stays outside for `reanchorDelay`, the next update moves the anchor onto it. This is a re-anchor. A drift cannot move the anchor below the floor. A re-anchor cannot move it below the floor or above the ceiling. Only `acceptPrice()` moves it further.
+- Price outside the bounds: the first update records it as the pending anchor. After `reanchorDelay`, an update within `reanchorWindow` can move the anchor toward the price if it is outside the same bound. This is a re-anchor. A drift cannot move the anchor below the floor. A re-anchor cannot move it below the floor or above the ceiling. Only `acceptPrice()` moves it further.
 
 ### Enums
 
@@ -84,10 +84,10 @@ event AnchorSet(uint256 anchorPrice, uint256 anchorAt, bool accepted);
 | Name | Type | Description |
 | --- | --- | --- |
 | `anchorPrice` | `uint256` | The new anchor price, with `PRICE_DECIMALS` decimals. |
-| `anchorAt` | `uint256` | Time when the anchor changed. |
+| `anchorAt` | `uint256` | Time when the anchor was set. |
 | `accepted` | `bool` | True for the seed in `initialize()` and for `acceptPrice()`, false for an update. |
 
-The anchor changed.
+The anchor was set.
 
 #### `PendingAnchorSet`
 
@@ -139,7 +139,7 @@ event ParametersSet(Parameters parameters);
 | --- | --- | --- |
 | `parameters` | `Parameters` | The new parameters. |
 
-The parameters changed.
+The parameters were set.
 
 #### `PricingResumesAtSet`
 
@@ -153,7 +153,7 @@ event PricingResumesAtSet(uint256 resumesAt);
 | --- | --- | --- |
 | `resumesAt` | `uint256` | Time at which pricing resumes. |
 
-The time at which pricing resumes changed.
+The time at which pricing resumes was set.
 
 ### Errors
 
@@ -366,7 +366,7 @@ function updateAnchor() external returns (UpdateOutcome outcome);
 | --- | --- | --- |
 | `outcome` | `UpdateOutcome` | The result of the call. |
 
-Updates the anchor from the current price. Anyone can call it in any block, also while `price()` reverts. The returned outcome tells what changed.
+Updates the anchor from the current price. Anyone can call it in any block, also while `price()` reverts.
 
 The call uses `block.timestamp`. A few seconds of validator skew change the drift limit, the delay and the window by those seconds.
 
@@ -385,7 +385,7 @@ function acceptPrice(uint256 minPrice, uint256 maxPrice) external;
 
 Sets the anchor and `basePrice` to the current price, at any distance from the old anchor, and drops the pending anchor. It ends a revert on the bounds without the delay. It is the only way to move the anchor past the floor or the ceiling.
 
-The call reverts if the current price is outside `minPrice` and `maxPrice`. Thus a price that changed after the caller checked it is not accepted.
+The call reverts if the current price is outside `minPrice` and `maxPrice`.
 
 #### `setPricingResumesAt`
 
@@ -409,7 +409,7 @@ function setParameters(Parameters calldata parameters) external;
 
 Sets all parameters and drops the pending anchor. The anchor and `basePrice` do not change. The call reverts if a value is outside its range. Each check has its own error.
 
-The oracle does not know the markets that read it, so it does not check the parameters against their LLTV. The manager must keep this rule for each market: a position borrowed at the LLTV against the highest price still covers its debt and the liquidation incentive at the lowest price. Highest price = ceiling × (1 + maxPriceAboveAnchor). Lowest price = floor × (1 − maxPriceBelowAnchor).
+The oracle does not know the markets that read it, so it does not check the parameters against their LLTV. The recommended target for each market is that a position borrowed at LLTV against the highest price the oracle can return covers its debt, held constant, and the liquidation incentive at the lowest one.
 
 ### State variables
 
@@ -422,7 +422,7 @@ The oracle does not know the markets that read it, so it does not check the para
 | `MIN_REANCHOR_WINDOW` | `uint256` (constant) | Shortest permitted `reanchorWindow`. Block times have a fixed step. A window shorter than that step can contain no block, and then a pending anchor never applies. |
 | `MAX_PRICING_SUSPENSION` | `uint256` (constant) | Longest time that one call can suspend pricing, counted from that call. |
 | `anchorPrice` | `uint104` | Price that the bounds are measured from, with `PRICE_DECIMALS` decimals. |
-| `basePrice` | `uint104` | Price that the floor and the ceiling are measured from, with `PRICE_DECIMALS` decimals. It starts at the seed price, and `acceptPrice()` restarts it at the accepted price. A drift up raises it. A re-anchor does not change it, so a re-anchor up can leave the anchor above it, up to the ceiling. |
+| `basePrice` | `uint104` | Price that the floor and the ceiling are measured from, with `PRICE_DECIMALS` decimals. It starts at the seed price, and `acceptPrice()` restarts it at the accepted price. A drift up that ends above it raises it. A re-anchor does not change it, so a re-anchor up can leave the anchor above it, up to the ceiling. |
 | `anchorAt` | `uint40` | Time when the anchor price was last set. |
 | `maxPriceAboveAnchor` | `uint64` | Upper bound: how far above the anchor price the current price can be, as a fraction of the anchor price, WAD. Above it, `price()` reverts. 0.0005e18 is 0.05%. |
 | `maxPriceBelowAnchor` | `uint64` | Lower bound: how far below the anchor price the current price can be, as a fraction of the anchor price, WAD. Below it, `price()` reverts. 0.001e18 is 0.1%. |

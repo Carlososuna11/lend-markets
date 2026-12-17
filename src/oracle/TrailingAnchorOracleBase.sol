@@ -27,8 +27,9 @@ import {WAD} from "../libs/Constants.sol";
 ///      Anyone can call `updateAnchor()`:
 ///      - Price inside the bounds: the anchor moves toward the price, limited by the rise and fall rates. This is a
 ///        drift.
-///      - Price outside the bounds: the update records it as the pending anchor. If the price stays outside for
-///        `reanchorDelay`, the next update moves the anchor onto it. This is a re-anchor.
+///      - Price outside the bounds: the first update records it as the pending anchor. After `reanchorDelay`,
+///        an update within `reanchorWindow` can move the anchor toward the price if it is outside the same bound.
+///        This is a re-anchor.
 ///
 ///      A drift cannot move the anchor below the floor. A re-anchor cannot move it below the floor or above the
 ///      ceiling. Only `acceptPrice()` moves it further.
@@ -157,9 +158,9 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     // EVENTS
     // ---
 
-    /// @notice The anchor changed.
+    /// @notice The anchor was set.
     /// @param anchorPrice The new anchor price, with `PRICE_DECIMALS` decimals.
-    /// @param anchorAt    Time when the anchor changed.
+    /// @param anchorAt    Time when the anchor was set.
     /// @param accepted    True for the seed in `initialize()` and for `acceptPrice()`, false for an update.
     event AnchorSet(uint256 anchorPrice, uint256 anchorAt, bool accepted);
     /// @notice An update recorded a pending anchor.
@@ -173,10 +174,10 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     /// @param outcome      The result of the call.
     /// @param currentPrice The current price that the call read, with `PRICE_DECIMALS` decimals.
     event AnchorUpdated(UpdateOutcome indexed outcome, uint256 currentPrice);
-    /// @notice The parameters changed.
+    /// @notice The parameters were set.
     /// @param parameters The new parameters.
     event ParametersSet(Parameters parameters);
-    /// @notice The time at which pricing resumes changed.
+    /// @notice The time at which pricing resumes was set.
     /// @param resumesAt Time at which pricing resumes.
     event PricingResumesAtSet(uint256 resumesAt);
 
@@ -185,7 +186,7 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     // ---
 
     // Slot layout, counted from the base slot of the adapter's namespace. The fields are grouped by use, so that an
-    // update reads and writes as few slots as possible. A drift writes slot 0 only.
+    // update reads and writes as few slots as possible. A drift with no pending anchor writes at most slot 0.
     // 0: anchorPrice 104 + basePrice 104 + anchorAt 40 = 248 bits
     // 1: maxPriceAboveAnchor 64 + maxPriceBelowAnchor 64 + pricingResumesAt 40 + pendingAnchorAt 40 = 208 bits
     // 2: maxAnchorContinuousRiseRate 64 + maxAnchorContinuousFallRate 64 + maxAnchorBelowBase 64
@@ -197,8 +198,8 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     /// @notice Price that the bounds are measured from, with `PRICE_DECIMALS` decimals.
     uint104 public anchorPrice;
     /// @notice Price that the floor and the ceiling are measured from, with `PRICE_DECIMALS` decimals. It starts at the
-    ///         seed price, and `acceptPrice()` restarts it at the accepted price. A drift up raises it. A re-anchor
-    ///         does not change it, so a re-anchor up can leave the anchor above it, up to the ceiling.
+    ///         seed price, and `acceptPrice()` restarts it at the accepted price. A drift up that ends above it raises
+    ///         it. A re-anchor does not change it, so a re-anchor up can leave the anchor above it, up to the ceiling.
     uint104 public basePrice;
     /// @notice Time when the anchor price was last set.
     uint40 public anchorAt;
@@ -294,7 +295,7 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     }
 
     /// @notice Updates the anchor from the current price. Anyone can call it in any block, also while `price()`
-    ///         reverts. The returned outcome tells what changed.
+    ///         reverts.
     /// @dev The call uses `block.timestamp`. A few seconds of validator skew change the drift limit, the delay and
     ///      the window by those seconds.
     /// @return outcome The result of the call.
@@ -320,8 +321,7 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     /// @notice Sets the anchor and `basePrice` to the current price, at any distance from the old anchor, and
     ///         drops the pending anchor. It ends a revert on the bounds without the delay. It is the only way to
     ///         move the anchor past the floor or the ceiling.
-    /// @dev The call reverts if the current price is outside `minPrice` and `maxPrice`. Thus a price that changed
-    ///      after the caller checked it is not accepted.
+    /// @dev The call reverts if the current price is outside `minPrice` and `maxPrice`.
     /// @param minPrice Lowest current price to accept, inclusive, with `PRICE_DECIMALS` decimals.
     /// @param maxPrice Highest current price to accept, inclusive, with `PRICE_DECIMALS` decimals.
     function acceptPrice(uint256 minPrice, uint256 maxPrice) external onlyRole(PRICE_ACCEPTOR_ROLE) {
@@ -341,10 +341,9 @@ abstract contract TrailingAnchorOracleBase is AccessControlEnumerableUpgradeable
     /// @notice Sets all parameters and drops the pending anchor. The anchor and `basePrice` do not change. The call
     ///         reverts if a value is outside its range. Each check has its own error.
     /// @dev The oracle does not know the markets that read it, so it does not check the parameters against their
-    ///      LLTV. The manager must keep this rule for each market: a position borrowed at the LLTV against the highest
-    ///      price still covers its debt and the liquidation incentive at the lowest price.
-    ///      Highest price = ceiling × (1 + maxPriceAboveAnchor).
-    ///      Lowest price = floor × (1 − maxPriceBelowAnchor).
+    ///      LLTV. The recommended target for each market is that a position borrowed at LLTV against the highest
+    ///      price the oracle can return covers its debt, held constant, and the liquidation incentive at the
+    ///      lowest one.
     function setParameters(Parameters calldata parameters) external onlyRole(MANAGER_ROLE) {
         _setParameters(parameters);
     }

@@ -222,10 +222,10 @@ contract NavOracleMarketTest is NavOracleMarketSetup {
         assertGt(m.core.position(m.id, borrower).collateral, 0, "collateral left after the incentive");
     }
 
-    /// @dev What the sizing rule of the market preflight prevents. The oracle takes a ceiling 6% over the base
+    /// @dev What the sizing rule guards against. The oracle takes a ceiling 6% over the base
     ///      price, which the rule refuses at this market's 98% LLTV. The keeper re-anchors onto the wrong 5% jump one
-    ///      delay later, a position is borrowed at LLTV against it, and when the true price returns it is insolvent:
-    ///      its liquidation leaves bad debt.
+    ///      delay later, a position is borrowed just below LLTV against the upper bound over it, and when the true
+    ///      price returns it is insolvent: its liquidation leaves bad debt.
     function test_wrongJumpUp_corridorWiderThanTheSizingRuleLeavesBadDebt() public {
         Market storage m = _m();
         TrailingAnchorOracleBase.Parameters memory p = TrailingAnchorOracleModel.defaultParameters();
