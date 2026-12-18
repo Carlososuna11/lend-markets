@@ -47,8 +47,8 @@ asset borrow of all remaining free liquidity then empties the market.
 
 Through the vault the symptom softens: `settle` sizes its budget with `_settlementSupplyShares`
 (`src/LidoLendERC4626.sol:366-368`), so its cut is capped and the call does not revert, but the same shortfall
-stays behind — the PoC leaves 228 wei of debt with the matching supply shares unable to buy one asset wei, and the
-next call reverts `NothingSettled`.
+stays behind — the PoC leaves a few hundred wei of debt, with the matching supply shares unable to buy one asset
+wei, and the next call reverts `NothingSettled`.
 
 ## Root cause
 
