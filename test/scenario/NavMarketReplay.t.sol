@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.36;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console} from "forge-std/Test.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {CentrifugeNavOracle} from "../../src/oracle/CentrifugeNavOracle.sol";
@@ -85,6 +85,17 @@ contract NavMarketReplayTest is Test {
         bool firstLongStopBelow;
     }
 
+    /// @dev One run of the recorded NAV with one keeper drift age. `peakBoundUse` is the largest share of the gap
+    ///      from the anchor to a bound that a NAV took on arrival, in bp: 10 000 is on the bound. `meanBoundUse` is
+    ///      the mean over the arrivals.
+    struct Drift {
+        uint256 calls;
+        uint256 interruptions;
+        uint256 downtime;
+        uint256 peakBoundUse;
+        uint256 meanBoundUse;
+    }
+
     MockCentrifugeVault internal vault;
     CentrifugeNavOracle internal oracle;
     uint256 internal voteDelay = VOTE_DELAY; // From the first signal to the vote's execution.
@@ -99,6 +110,38 @@ contract NavMarketReplayTest is Test {
 
     function test_history_deJTRSY() public {
         _history("deJTRSY", Market.DeJTRSY, 1_756_414_031, 327, 1057);
+    }
+
+    // ---
+    // KEEPER DRIFT AGE
+    // ---
+
+    /// @dev The keeper's drift age is the bots' `anchor.maxAgeSeconds`: how old the anchor must be before the keeper
+    ///      moves it within the bounds. Run with `-vv` for the table of calls, price stops and bound use per age.
+    function test_history_deJAAA_driftAgeSweep() public {
+        Drift memory hourly = _sweep("deJAAA", abi.decode(_fixture("deJAAA"), (Mark[])), HISTORY_END, Market.DeJAAA);
+        assertEq(hourly.calls, 4137, "hourly keeper schedule");
+        assertEq(hourly.downtime, 0, "hourly keeper keeps the price");
+    }
+
+    function test_history_deJTRSY_driftAgeSweep() public {
+        Drift memory hourly = _sweep("deJTRSY", abi.decode(_fixture("deJTRSY"), (Mark[])), HISTORY_END, Market.DeJTRSY);
+        assertEq(hourly.calls, 1057, "hourly keeper schedule");
+        assertEq(hourly.downtime, 0, "hourly keeper keeps the price");
+    }
+
+    /// @dev The 2020 paths of `test_stress_deJAAA_covid_keeperOnly` and `test_stress_deJTRSY_covid`, keeper alone.
+    function test_stress_deJAAA_covid_driftAgeSweep() public {
+        Mark[] memory path = _index("credit2020", FEB_26, 253);
+        Drift memory hourly = _sweep("deJAAA, 2020 credit", path, FEB_26 + 366 days, Market.DeJAAA);
+        assertEq(hourly.interruptions, 20, "hourly keeper: price interruptions");
+        assertEq(hourly.downtime, 3480 hours, "hourly keeper: unpriced seconds");
+    }
+
+    function test_stress_deJTRSY_covid_driftAgeSweep() public {
+        Mark[] memory path = _index("bills2020", FEB_26, 72);
+        Drift memory hourly = _sweep("deJTRSY, 2020 bills", path, FEB_26 + 104 days, Market.DeJTRSY);
+        assertEq(hourly.downtime, 0, "hourly keeper keeps the price");
     }
 
     // ---
@@ -362,6 +405,129 @@ contract NavMarketReplayTest is Test {
             assertEq(oracle.price(), m.nav * PRICE_SCALE, "end of hold");
         }
         assertEq(calls, updates, "keeper schedule");
+    }
+
+    /// @dev Replays a NAV path once per drift age on a fresh proxy, up to `end`, exclusive, and returns the hourly
+    ///      row for the caller to pin. The other rows are logged, not pinned: they are the input to choose the age.
+    function _sweep(string memory name, Mark[] memory marks, uint256 end, Market market)
+        internal
+        returns (Drift memory hourly)
+    {
+        uint256 span = end - marks[0].arrival;
+        uint24[10] memory ages =
+            [uint24(1 hours), 2 hours, 3 hours, 4 hours, 5 hours, 6 hours, 8 hours, 10 hours, 12 hours, 1 days];
+        console.log(string.concat(name, ", ", vm.toString(span / 1 days), " days"));
+        console.log("age_h | calls | calls/day | stops | unpriced_h | peak bound use % | mean bound use %");
+        for (uint256 a; a < ages.length; ++a) {
+            Drift memory d = this.driftReplay(marks, end, market, ages[a]);
+            console.log(
+                string.concat(
+                    vm.toString(ages[a] / 1 hours),
+                    " | ",
+                    vm.toString(d.calls),
+                    " | ",
+                    _hundredths(d.calls * 100 days / span),
+                    " | ",
+                    vm.toString(d.interruptions),
+                    " | ",
+                    _hundredths(d.downtime * 100 / 1 hours),
+                    " | ",
+                    _hundredths(d.peakBoundUse),
+                    " | ",
+                    _hundredths(d.meanBoundUse)
+                )
+            );
+            if (ages[a] == 1 hours) hourly = d;
+        }
+    }
+
+    /// @dev One replay in its own call frame: a sweep's replays together exceed the test's memory limit.
+    function driftReplay(Mark[] memory marks, uint256 end, Market market, uint256 maxAge)
+        external
+        returns (Drift memory)
+    {
+        return _driftReplay(marks, end, market, maxAge);
+    }
+
+    /// @dev The bots' keeper on a five-minute grid: each poll sends the update that records or applies a pending
+    ///      anchor or drops one, and a drift once the anchor is `maxAge` old. Idle polls are skipped.
+    function _driftReplay(Mark[] memory marks, uint256 end, Market market, uint256 maxAge)
+        internal
+        returns (Drift memory d)
+    {
+        TrailingAnchorOracleState memory s = _deploy(market, marks[0]);
+        bool stopped;
+        for (uint256 i; i < marks.length; ++i) {
+            Mark memory m = marks[i];
+            uint256 until = i + 1 < marks.length ? marks[i + 1].arrival : end;
+            _at(m.arrival, m);
+            _checkPrice(s, m.nav);
+            uint256 use = _boundUse(s, m.nav);
+            d.peakBoundUse = Math.max(d.peakBoundUse, use);
+            d.meanBoundUse += use;
+            uint256 t = m.arrival;
+            uint256 tick = Math.ceilDiv(t, POLL) * POLL;
+            while (true) {
+                uint256 next = Math.min(tick, until);
+                bool out = !s.withinBounds(m.nav);
+                if (out) {
+                    if (!stopped) ++d.interruptions;
+                    d.downtime += next - t;
+                }
+                stopped = out;
+                if (next == until) break;
+                t = tick;
+                _at(t, m);
+                if (_isDue(s, m.nav, t, maxAge)) {
+                    s = _update(s, m.nav, t);
+                    ++d.calls;
+                }
+                _checkPrice(s, m.nav);
+                tick = _nextPoll(s, m.nav, t, maxAge, until);
+            }
+        }
+        d.meanBoundUse /= marks.length;
+    }
+
+    /// @dev Whether the keeper sends `updateAnchor()` at this poll.
+    function _isDue(TrailingAnchorOracleState memory s, uint256 q, uint256 t, uint256 maxAge)
+        internal
+        pure
+        returns (bool)
+    {
+        TrailingAnchorOracleUpdate memory u = s.update(q, false, t);
+        if (u.outcome == Anchor.UpdateOutcome.WithinBounds) {
+            return s.pendingAnchorAt != 0 || (u.next.anchorAt != s.anchorAt && t >= s.anchorAt + maxAge);
+        }
+        return u.outcome == Anchor.UpdateOutcome.PendingAnchorRecorded
+            || u.outcome == Anchor.UpdateOutcome.PendingAnchorApplied;
+    }
+
+    /// @dev The first poll after `t` that can send: a pending window's opening or its first expired tick, or the
+    ///      anchor reaching `maxAge`. With none of them nothing changes before the next NAV.
+    function _nextPoll(TrailingAnchorOracleState memory s, uint256 q, uint256 t, uint256 maxAge, uint256 until)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 wake = until;
+        if (s.pendingAnchorAt != 0) wake = t < s.opensAt() ? s.opensAt() : s.closesAt() + 1;
+        else if (s.withinBounds(q) && s.anchorPrice != q && t < s.anchorAt + maxAge) wake = s.anchorAt + maxAge;
+        return Math.max(t + POLL, Math.ceilDiv(wake, POLL) * POLL);
+    }
+
+    /// @dev The NAV's distance from the anchor as a share of the gap to the bound on its side, in bp.
+    function _boundUse(TrailingAnchorOracleState memory s, uint256 q) internal pure returns (uint256) {
+        uint256 anchor = s.anchorPrice;
+        if (q == anchor) return 0;
+        uint256 room = q > anchor ? s.upperBound() - anchor : anchor - s.lowerBound();
+        uint256 gap = q > anchor ? q - anchor : anchor - q;
+        return room == 0 ? type(uint256).max : gap * 10_000 / room;
+    }
+
+    function _hundredths(uint256 value) internal pure returns (string memory) {
+        uint256 fraction = value % 100;
+        return string.concat(vm.toString(value / 100), fraction < 10 ? ".0" : ".", vm.toString(fraction));
     }
 
     function _fixture(string memory name) internal view returns (bytes memory) {
