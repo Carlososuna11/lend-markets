@@ -35,10 +35,13 @@ asset borrow of all remaining free liquidity then empties the market.
 
 - A supplier cannot settle a debt to zero in one call at a fully utilized market; it must settle in pieces small
   enough that the rounded-up assets stay below the supply total, which splits the cut the policy engine just
-  bounded and lets the supplier's position land where a second call can only burn part of it.
+  bounded instead of letting the closure rule close the position.
 - Repeated at the threshold: after any cut, the next wide cut reverts again, because the `+1` cost reappears at
   every asset level (the supply position and the debt both shrink proportionally, and the next request is again
   rounded up).
+- Behind the core guard sits a second one: the controller's allowed-slice comparison does not carry the quote's
+  whole-position closure rule, so even with the supply burn capped a position-sized cut is one residue over
+  `personalAllowedShares` and is rejected with `SettlementExceedsAllowed` for any nonzero LTV target.
 - No funds move on the reverted call and nothing is lost; the borrower can also `repay` if it holds the loan token.
   The nuisance is real for adapters and integrations that settle programmatically with a position-sized cut.
 
@@ -54,6 +57,11 @@ asset to absorb that up-rounding: the borrow book's `+1` is already the accounti
 `zeroFloorSub` for it), but on the supply side the same `+1` has to be paid for in supply shares, and the virtual
 shares make it cost `VIRTUAL_SHARES` shares on top of the entire market.
 
+The controller's quote knows that a cut spanning the debt closes the position (`settlementSlice:200-202` snaps
+`canceledShares` to `position.borrowShares`), but `_handleSettle` compares the cut against the allowed slice
+directly (`LidoLendMarketController.sol:557-565`). Both gates therefore treat "the whole position" as slightly too
+much, one in share cost and one in share allowance.
+
 ## Reproduction
 
 `test/scenario/ScratchSettleTail.t.sol` (green, mock deployment with the default config):
@@ -62,7 +70,8 @@ shares make it cost `VIRTUAL_SHARES` shares on top of the entire market.
   collateral, a `borrow(0, 1e6 + 1)` to lift the rate above natural, then an asset borrow of all remaining
   liquidity (asserted fully utilized and rate above natural), settlement LTV at `1` so the whole debt is allowed;
   `settle(position.borrowShares, ...)` reverts `settlement exceeds supply` while the supplier holds every supply
-  share of the market.
+  share of the market. This is the core's guard; with it out of the way the same call reverts
+  `SettlementExceedsAllowed` from the hook.
 - `test_probe_tailIsUnsettleable`: the same arrangement, half the debt settles, and the remaining half — the whole
   rest of the position — reverts on the next call.
 - `test_probe_naturalRateSettlesWideCut` and `test_probe_vaultSettleLeavesTail` frame the boundary: without the
@@ -71,7 +80,8 @@ shares make it cost `VIRTUAL_SHARES` shares on top of the entire market.
 
 ## Recommended fix
 
-Cap the burn by what the position can actually pay and let the asset cancellation follow:
+Two halves, one per gate. First, the core must not ask the position for more supply shares than it holds; cap the
+burn and let the asset cancellation follow:
 
 ```solidity
 supplySharesBurned = borrowAssetsCanceled.toSharesUp(market[id].totalSupplyAssets, market[id].totalSupplyShares);
@@ -84,5 +94,16 @@ if (supplySharesBurned > available) {
 
 `borrowSharesCanceled` is already the whole cut, so the debt still closes exactly; only the asset bookkeeping stays
 inside the supply total (the `zeroFloorSub` on `:505` already tolerates the `+1`, and `totalSupplyAssets` never
-underflows). A narrower alternative is to derive the burn from the supply side first and cap
-`borrowAssetsCanceled` by `totalSupplyAssets` whenever the two totals are equal.
+underflows).
+
+Second, the controller hook must accept a cut that spans the position, exactly as the quote's closure rule does
+(`SettlementQueueLib.settlementSlice:200`): by the time the core's guard is out of the way the allowed-slice check
+becomes the limit, and `personalAllowedShares` is one residue under the whole debt for any LTV target above zero,
+so a position-sized cut is rejected with `SettlementExceedsAllowed`:
+
+```solidity
+if (cutShares > personalAllowedShares && cutShares < position.borrowShares) {
+```
+
+Both edits were applied to the tree as a trial and the PoC's two revert tests went green (the position closes with
+`borrowSharesCanceled == position.borrowShares`); they are not part of the branch, which stays at the current tree.
